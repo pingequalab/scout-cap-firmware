@@ -1,0 +1,8 @@
+# Local build artifacts and release outputs (published via GitHub Releases)
+firmware/scout-cap-c5/.build/
+release/
+
+# OS & Python cache
+.DS_Store
+__pycache__/
+*.pyc

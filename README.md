@@ -2,10 +2,11 @@
 
 Open-source dual-band (2.4 GHz & 5 GHz) companion firmware for the **PINGEQUA Scout Cap** expansion module for the **M5Stack Cardputer-ADV**.
 
-Based on [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) (`slave/C5-Slave/slave_unified_C5.ino`, MIT License) and 100% wire-protocol compatible with **Evil-Cardputer** (`v1.5.9` and compatible masters), with six hardware- and safety-focused refinements for the Scout Cap 4 MB `ESP32-C5HF4` board.
+Based on [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) (`slave/C5-Slave/slave_unified_C5.ino`, MIT License) and 100% wire-protocol compatible with **Evil-Cardputer** (`v1.5.9` and compatible masters), with targeted hardware, regulatory, speed, and identity refinements for the Scout Cap 4 MB `ESP32-C5HF4` board.
 
-- **Web Flasher**: [flash.pingequa.com](https://flash.pingequa.com)
+- **Web Flasher**: [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)
 - **Releases & SHA-256 Checksums**: [GitHub Releases](https://github.com/pingequalab/scout-cap-firmware/releases)
+- **Support**: [www.pingequa.com](https://www.pingequa.com)
 - **License**: MIT (see [`LICENSE`](LICENSE))
 
 ---
@@ -29,14 +30,16 @@ Based on [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Pr
 
 ## What Changed vs. Upstream `slave_unified_C5.ino`
 
-This repository preserves 100% command and ESP-NOW payload compatibility with `Evil-M5Project` while adding six targeted improvements:
+This repository preserves 100% command and ESP-NOW payload compatibility with `Evil-M5Project` while adding eight targeted improvements (v1.0.0–v1.1.0):
 
 1. **Safe passive Wardriving defaults**: Boots with `wardEnabled=ON`, `scanRunning=ON`, `deauthEnabled=OFF`, `sniffEnabled=OFF`, `sniffSendEspNowEnabled=OFF`, `bandMode=ALL`, `espNowChannel=1`. Plug-and-play with Cardputer-ADV `21 Wardriving Master` while never transmitting unsolicited frames.
 2. **Mode-switch deadlock fix**: `DEAUTH ON` and `SNIFF ON` automatically clear `wardEnabled=false` so explicit mode transitions take effect immediately.
 3. **5 GHz EAPOL fragment TX channel fix**: Switches cleanly to 2.4 GHz channel 1 before draining queued ESP-NOW handshake fragments and restores the active scan channel only after the queue empties.
 4. **UART1 TX (`GPIO7`) Hi-Z silent by default**: Boots RX-only (`GPIO7` kept Hi-Z `INPUT`) so scan output never interferes with other Cardputer-ADV peripherals or firmware; TX attaches on demand when a valid host command arrives and detaches back to Hi-Z on `QUIET` or 30 s idle.
 5. **USB CDC On Boot + `GPIO27` strap safety**: Locks `CDCOnBoot=cdc` in the build FQBN (non-blocking when USB is unplugged) and stubs `Adafruit_NeoPixel` so `GPIO27` is never touched.
-6. **NVS schema guard & read-only telemetry**: Adds `scSchema=1` NVS validation (automatically resets legacy/upstream NVS state to safe defaults), reports `scoutCapFw: 1.0.0` in `INFO`, and provides a side-effect-free `PING` command (`PONG scoutCapFw=1.0.0`).
+6. **NVS schema guard & read-only telemetry**: Adds `scSchema=1` NVS validation (automatically resets legacy/upstream NVS state to safe defaults), reports `scoutCapFw: 1.1.0` in `INFO`, and provides a side-effect-free `PING` command (`PONG scoutCapFw=1.1.0`).
+7. **High-speed dual-band bitmap scan engine (`v1.1.0`)**: Uses native ESP-IDF `esp_wifi_scan_start` channel bitmaps (`WIFI_BAND_MODE_AUTO`, active dwell `30–85 ms` on non-DFS channels, strict passive `120 ms` dwell on DFS channels, capped at 4 DFS channels per batch), hot/cold interleaving (`SCANMODE FAST` default / `SCANMODE FULL`), single ch1 paced ESP-NOW burst TX (`txPaceMs=18 ms`), and a 512-slot static sliding-TTL deduplication cache (`15 s` TTL + `+8 dB / 3 s` proximity re-report) — cutting full dual-band cycle time from `~14.2 s` down to `~3.0 s` (`FAST`) / `~4.1 s` (`FULL`).
+8. **Brand & device identity metadata (`v1.1.0`)**: Adds read-only `IDENT` / `WHOAMI` (`PINGEQUA|brand=PINGEQUA|device=scout-cap|...`), brand/support/MAC/uptime/heap fields in `INFO`, USB-CDC-only boot banner (never touches UART1 `QUIET_HIZ`), and stamps `esp_app_desc_t` (`PINGEQUA-scout-cap` / `1.1.0`) for instant Web Serial auto-detection on [flash.pingequa.com](https://flash.pingequa.com).
 
 ---
 
@@ -63,18 +66,18 @@ Use [flash.pingequa.com](https://flash.pingequa.com) in Chrome or Edge (Web Seri
    esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --baud 460800 \
      --before default-reset --after watchdog-reset \
      write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB \
-     0x0 scout-cap-v1.0.0.merged.bin
+     0x0 scout-cap-v1.1.0.merged.bin
    ```
 
 Or flash individual segments (preserving NVS):
 
 | File | Flash Offset | Role |
 |---|---|---|
-| `scout-cap-v1.0.0.bootloader.bin` | `0x2000` | ESP32-C5 Bootloader (`DIO`, `80 MHz`, `4 MB`) |
-| `scout-cap-v1.0.0.partitions.bin` | `0x8000` | Default 4 MB partition table (`nvs @0x9000`, `otadata @0xe000`, `app0 @0x10000`) |
+| `scout-cap-v1.1.0.bootloader.bin` | `0x2000` | ESP32-C5 Bootloader (`DIO`, `80 MHz`, `4 MB`) |
+| `scout-cap-v1.1.0.partitions.bin` | `0x8000` | Default 4 MB partition table (`nvs @0x9000`, `otadata @0xe000`, `app0 @0x10000`) |
 | `boot_app0.bin` | `0xe000` | OTA data initial image |
-| `scout-cap-v1.0.0.app.bin` | `0x10000` | Application binary |
-| `scout-cap-v1.0.0.merged.bin` | `0x0` | Full 4 MB factory image (for clean/production flashing) |
+| `scout-cap-v1.1.0.app.bin` | `0x10000` | Application binary (`PINGEQUA-scout-cap 1.1.0`) |
+| `scout-cap-v1.1.0.merged.bin` | `0x0` | Full 4 MB factory image (for clean/production flashing) |
 
 > **Important Post-Flash Reboot Note (`ESP32-C5` Native USB)**
 > On `ESP32-C5` native USB-Serial/JTAG, a standard `hard-reset` after flashing can leave the chip in `boot:0x28` download mode. Use `--after watchdog-reset` with `esptool`, or **unplug and replug the USB-C cable** after flashing (especially after Web Serial flashing) to perform a clean cold boot.
@@ -87,15 +90,22 @@ Connect to the Scout Cap USB-CDC port at `115200 8N1` and send:
 
 ```text
 PING
+IDENT
 INFO
 ```
 
 Expected response:
 
 ```text
-PONG scoutCapFw=1.0.0
+PONG scoutCapFw=1.1.0
+PINGEQUA|brand=PINGEQUA|device=scout-cap|product=Scout Cap|hw=ESP32-C5HF4-4MB|hwRev=V1.7|fw=1.1.0|mac=XX:XX:XX:XX:XX:XX|url=https://flash.pingequa.com/devices/scout-cap|support=https://www.pingequa.com
 === Info ===
-scoutCapFw: 1.0.0
+brand: PINGEQUA
+product: Scout Cap
+deviceId: scout-cap
+hardware: ESP32-C5HF4-4MB (V1.7)
+...
+scoutCapFw: 1.1.0
 scSchema: 1
 uartTxMode: QUIET_HIZ
 persistence: NVS
@@ -110,8 +120,12 @@ bandMode: ALL
 
 Common control commands (USB-CDC or UART1 `115200 8N1`):
 
-- `PING` — Read-only liveness check (`PONG scoutCapFw=1.0.0`)
-- `INFO` / `CONFIG` — Print active firmware version, NVS state, and channel list
+- `PING` — Read-only liveness check (`PONG scoutCapFw=1.1.0`)
+- `IDENT` / `WHOAMI` — Read-only brand, hardware, firmware, MAC, and support identity line
+- `INFO` / `CONFIG` — Print active firmware version, NVS state, scan telemetry, and channel list
+- `SCANMODE FAST` / `SCANMODE FULL` — Select hot/cold interleaved fast cycle or full 38-channel sweep
+- `DWELL <actMin> <actMax> <passive>` — Tune active/passive scan dwell milliseconds (regulatory clamped)
+- `TXPACE <ms>` — Tune ESP-NOW burst inter-packet pacing (default `18 ms`)
 - `SCAN` / `SCAN ALL` — Trigger a dual-band scan
 - `BAND ALL` / `BAND 2G` / `BAND 5G` — Select active Wi-Fi bands
 - `WARD ON` / `WARD OFF` — Toggle passive Wardriving ESP-NOW reporting
@@ -129,7 +143,7 @@ Requires [`arduino-cli`](https://arduino.github.io/arduino-cli/) with `esp32:esp
 ./firmware/scout-cap-c5/build.sh
 ```
 
-`build.sh` compiles with the locked 4 MB `CDCOnBoot=cdc` FQBN, exports all 5 binaries + `manifest.sha256` + `build-info.json` to `release/firmware/scout-cap-v1.0.0/`, and runs `firmware/scout-cap-c5/verify_build.py` (63 static and binary gate checks).
+`build.sh` compiles with the locked 4 MB `CDCOnBoot=cdc` FQBN, stamps `esp_app_desc_t` (`PINGEQUA-scout-cap 1.1.0`), exports all 5 binaries + `manifest.sha256` + `build-info.json` to `release/firmware/scout-cap-v1.1.0/`, and runs `firmware/scout-cap-c5/verify_build.py` (73 static and binary gate checks).
 
 ---
 

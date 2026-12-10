@@ -1,9 +1,9 @@
 /*---------------------------------------------------------------------
-  Scout Cap ESP32-C5 Firmware (v1.0.0)
+  Scout Cap ESP32-C5 Firmware (v1.1.0)
   Based on 7h30th3r0n3/Evil-M5Project slave_unified_C5.ino (MIT License)
 
   Modes:
-    - WARD   : wardriving passive scan -> ESP-NOW AP info (safe default)
+    - WARD   : high-speed dual-band bitmap scan -> paced ESP-NOW AP info (safe default)
     - DEAUTH : scan + optional deauth (opt-in via explicit command)
     - MULTI  : channel-hopping deauth + handshake capture -> ESP-NOW fragments
 
@@ -20,14 +20,23 @@
 #include "Adafruit_NeoPixel.h"
 #include <esp_wifi_types.h>
 #include <stdarg.h>
+#include <errno.h>
+#include <stdlib.h>
 #include <Preferences.h>
 
 
 // ─────────────────────────────────────────────
 // 2. HARDWARE DEFINES & FIRMWARE METADATA
 // ─────────────────────────────────────────────
-static const char   *kScoutCapFwVersion = "1.0.0";
+static const char   *kScoutCapFwVersion = "1.1.0";
 static const uint8_t kScoutCapNvsSchema = 1;
+static const char   *kScoutCapBrand      = "PINGEQUA";
+static const char   *kScoutCapProduct    = "Scout Cap";
+static const char   *kScoutCapDeviceId   = "scout-cap";
+static const char   *kScoutCapHardware   = "ESP32-C5HF4-4MB";
+static const char   *kScoutCapHwRev      = "V1.7";
+static const char   *kScoutCapFlashUrl   = "https://flash.pingequa.com/devices/scout-cap";
+static const char   *kScoutCapSupportUrl = "https://www.pingequa.com";
 
 static const int RX_PIN = 6;
 static const int TX_PIN = 7;
@@ -70,6 +79,7 @@ typedef struct __attribute__((packed)) {
   int32_t rssi;
   int     boardID;
 } struct_message;
+static_assert(sizeof(struct_message) == 124, "struct_message must stay 124B aligned with Evil-Cardputer");
 
 // Fragmented frame types (MULTI mode)
 #define MAX_FRAME_SIZE      2346
@@ -119,11 +129,38 @@ static bool manualScanPending      = false;
 // --- Timing ---
 static unsigned long scanInterval    = 1;
 static unsigned long historyReset    = 1;
-static unsigned long wardHistoryReset = 30000;
+static unsigned long wardHistoryReset = 15000;
 static unsigned long sniffTimeoutMs  = 1500;
 static unsigned long t_lastScan      = 0;
 static unsigned long t_lastClear     = 0;
 static unsigned long t_lastClearWard = 0;
+
+// --- High-speed Wardriving engine (v1.1.0) ---
+enum WardScanMode : uint8_t { WARD_SCAN_FAST = 0, WARD_SCAN_FULL = 1 };
+static WardScanMode wardScanMode      = WARD_SCAN_FAST;
+static uint16_t     wardActiveMinMs   = 30;   // Active channel min dwell (ms)
+static uint16_t     wardActiveMaxMs   = 85;   // Active channel max dwell (ms)
+static uint16_t     wardPassiveMs     = 120;  // Passive/DFS dwell (ms, >= 1 Beacon 102.4ms)
+static uint16_t     wardTxPaceMs      = 18;   // Inter-frame pacing for ADV sync SD write
+static uint8_t      wardRssiDeltaDb   = 8;    // Early re-report if RSSI improves >= +8 dB
+static const uint32_t kWardRssiBoostMinGapMs = 3000UL;
+static const uint32_t kDfsHotTtlMs           = 300000UL; // 5-min hot promotion for 5G ch100-144
+static const size_t   kDfsLowFreqCount       = 12;       // ch 100,104,...,144
+static const uint8_t  kMaxFastDfsPerBatch    = 4;        // Cap DFS batch <= 4*120ms = 480ms (< jig 1600ms PING timeout)
+static uint32_t     dfsHotLastSeenMs[kDfsLowFreqCount] = {0};
+static bool         dfsHotActive[kDfsLowFreqCount]     = {false};
+static size_t       dfsHotCursor      = 0;
+static size_t       dfsColdCursor     = 0;
+static uint8_t      wardBatchStep     = 0;
+static uint32_t     wardCycleStartMs  = 0;
+static uint32_t     lastWardCycleMs   = 0;
+static uint32_t     apSentTotal       = 0;
+static uint32_t     gWardStateEpoch   = 0;
+static volatile bool wardTxDone       = false;
+static volatile bool wardTxOk         = false;
+static const uint16_t kWardScanBufCap = 64;
+static wifi_ap_record_t gWardScanBuf[kWardScanBufCap];
+static uint8_t      gWardTxIndices[kWardScanBufCap];
 
 // --- Band / Channel management ---
 enum BandMode : uint8_t { BAND_ALL, BAND_2G, BAND_5G };
@@ -175,11 +212,15 @@ static uint8_t targetBSSID[6];
 static uint8_t targetBSSIDList[MAX_TARGET_BSSIDS][6];
 static size_t  targetBSSIDCount = 0;
 
-// --- MAC history (wardriving dedup) ---
-#define MAC_HISTORY_LEN 100
-struct mac_addr { uint8_t b[6]; };
-static mac_addr  mac_history[MAC_HISTORY_LEN];
-static uint8_t   mac_cursor = 0;
+// --- MAC history (wardriving sliding-TTL dedup, 512 static slots) ---
+#define MAC_HISTORY_LEN 512
+struct WardCacheEntry {
+  uint8_t  bssid[6];
+  int8_t   lastRssi;
+  uint8_t  used;
+  uint32_t lastSentMs;
+};
+static WardCacheEntry wardCache[MAC_HISTORY_LEN];
 
 // --- MAC history (deauth dedup) ---
 #define MAC_HISTORY_LEN_DEAUTH 1
@@ -254,6 +295,12 @@ static void saveState() {
   prefs.putULong("sniffTout", sniffTimeoutMs);
   prefs.putULong("wardHistRst", wardHistoryReset);
   prefs.putULong("histRst", historyReset);
+  prefs.putUChar("scanMode", (uint8_t)wardScanMode);
+  prefs.putUShort("dwellMin", wardActiveMinMs);
+  prefs.putUShort("dwellMax", wardActiveMaxMs);
+  prefs.putUShort("dwellPas", wardPassiveMs);
+  prefs.putUShort("txPaceMs", wardTxPaceMs);
+  prefs.putUChar("rssiDelta", wardRssiDeltaDb);
   // Band & channels
   prefs.putUChar("bandMode", (uint8_t)bandMode);
   prefs.putULong("actChanCnt", (uint32_t)activeChannelCount);
@@ -307,11 +354,31 @@ static void loadState() {
   sniffEnabled           = prefs.getBool("sniffEn", false);
   sniffSendEspNowEnabled = prefs.getBool("sniffSendEn", false);
   ledEnabled             = prefs.getBool("ledEn", false);
-  // Timings
+  // Timings & v1.1.0 scan engine parameters
   scanInterval     = prefs.getULong("scanIntv", 1);
   sniffTimeoutMs   = prefs.getULong("sniffTout", 1500);
-  wardHistoryReset = prefs.getULong("wardHistRst", 30000);
+  if (sniffTimeoutMs < 100UL) sniffTimeoutMs = 100UL;
+  else if (sniffTimeoutMs > 60000UL) sniffTimeoutMs = 60000UL;
+  wardHistoryReset = prefs.getULong("wardHistRst", 15000);
+  if (wardHistoryReset > 3600000UL) wardHistoryReset = 3600000UL;
   historyReset     = prefs.getULong("histRst", 1);
+  uint8_t sm       = prefs.getUChar("scanMode", (uint8_t)WARD_SCAN_FAST);
+  wardScanMode     = (sm <= (uint8_t)WARD_SCAN_FULL) ? (WardScanMode)sm : WARD_SCAN_FAST;
+  uint16_t dMin    = prefs.getUShort("dwellMin", 30);
+  uint16_t dMax    = prefs.getUShort("dwellMax", 85);
+  uint16_t dPas    = prefs.getUShort("dwellPas", 120);
+  uint16_t txP     = prefs.getUShort("txPaceMs", 18);
+  uint8_t  rDel    = prefs.getUChar("rssiDelta", 8);
+  if (dMin < 10) dMin = 10; else if (dMin > 500) dMin = 500;
+  if (dMax < dMin) dMax = dMin; if (dMax < 20) dMax = 20; else if (dMax > 1000) dMax = 1000;
+  if (dPas < 50) dPas = 50; else if (dPas > 1000) dPas = 1000;
+  if (txP > 100) txP = 100;
+  if (rDel > 40) rDel = 40;
+  wardActiveMinMs  = dMin;
+  wardActiveMaxMs  = dMax;
+  wardPassiveMs    = dPas;
+  wardTxPaceMs     = txP;
+  wardRssiDeltaDb  = rDel;
   // Band & channels
   uint8_t bm = prefs.getUChar("bandMode", 0);
   bandMode = (bm <= 2) ? (BandMode)bm : BAND_ALL;
@@ -370,8 +437,23 @@ static void resetState() {
   ledEnabled             = false;
   scanInterval           = 1;
   sniffTimeoutMs         = 1500;
-  wardHistoryReset       = 30000;
+  wardHistoryReset       = 15000;
   historyReset           = 1;
+  wardScanMode           = WARD_SCAN_FAST;
+  wardActiveMinMs        = 30;
+  wardActiveMaxMs        = 85;
+  wardPassiveMs          = 120;
+  wardTxPaceMs           = 18;
+  wardRssiDeltaDb        = 8;
+  memset(dfsHotActive, 0, sizeof(dfsHotActive));
+  memset(dfsHotLastSeenMs, 0, sizeof(dfsHotLastSeenMs));
+  dfsHotCursor           = 0;
+  dfsColdCursor          = 0;
+  wardBatchStep          = 0;
+  wardCycleStartMs       = 0;
+  lastWardCycleMs        = 0;
+  apSentTotal            = 0;
+  gWardStateEpoch++;
   bandMode               = BAND_ALL;
   espNowChannel          = 1;
   targetSSIDSet          = false;
@@ -380,6 +462,7 @@ static void resetState() {
   targetBSSIDCount       = 0;
   memset(targetBSSID, 0, 6);
   resetActiveChannels();
+  memset(wardCache, 0, sizeof(wardCache));
   saveState();
 }
 
@@ -395,6 +478,9 @@ static void updateBandModeFromActiveChannels();
 static void uartTxAttach();
 static void uartTxDetach();
 static void uartTxPollIdle();
+static void clear_mac_history();
+static void readSerialLines();
+static void onDataSent(const wifi_tx_info_t *, esp_now_send_status_t status);
 
 
 // ─────────────────────────────────────────────
@@ -479,6 +565,40 @@ static bool parseMac(const String &s, uint8_t out[6]) {
   return true;
 }
 
+static bool parseStrictInt(const String &raw, long &outVal) {
+  String s = raw;
+  s.trim();
+  if (s.length() == 0) return false;
+  const char *p = s.c_str();
+  size_t idx = 0;
+  if (p[idx] == '+' || p[idx] == '-') idx++;
+  if (p[idx] == '\0') return false;
+  for (; p[idx] != '\0'; ++idx) {
+    if (p[idx] < '0' || p[idx] > '9') return false;
+  }
+  char *endPtr = nullptr;
+  errno = 0;
+  long v = strtol(p, &endPtr, 10);
+  if (errno != 0 || endPtr == p || *endPtr != '\0') return false;
+  outVal = v;
+  return true;
+}
+
+static void sanitizeSsid(const uint8_t *raw, char *out, size_t outCap) {
+  if (outCap == 0) return;
+  size_t maxLen = outCap - 1;
+  size_t i = 0;
+  for (; i < maxLen && raw[i] != '\0'; ++i) {
+    uint8_t c = raw[i];
+    if (c < 0x20 || c == 0x7F || c == '|') {
+      out[i] = ' ';
+    } else {
+      out[i] = (char)c;
+    }
+  }
+  out[i] = '\0';
+}
+
 static const char *security_to_string(wifi_auth_mode_t m) {
   switch (m) {
     case WIFI_AUTH_OPEN:           return "OPEN";
@@ -511,20 +631,66 @@ static bool mac_cmp(const uint8_t *a, const uint8_t *b) {
 
 
 // ─────────────────────────────────────────────
-// 10. MAC HISTORY  (wardriving dedup)
+// 10. MAC HISTORY  (wardriving sliding-TTL dedup)
 // ─────────────────────────────────────────────
+static int8_t clampRssiI8(int32_t rssi) {
+  if (rssi < -127) return -127;
+  if (rssi > 0)    return 0;
+  return (int8_t)rssi;
+}
+
+static bool shouldSendWardAp(const uint8_t *mac, int32_t rssi, uint32_t nowMs) {
+  if (wardHistoryReset == 0) return true;
+  for (size_t i = 0; i < MAC_HISTORY_LEN; ++i) {
+    if (wardCache[i].used && memcmp(wardCache[i].bssid, mac, 6) == 0) {
+      uint32_t elapsed = nowMs - wardCache[i].lastSentMs;
+      if (elapsed >= wardHistoryReset) return true;
+      if (wardRssiDeltaDb > 0
+          && elapsed >= kWardRssiBoostMinGapMs
+          && rssi >= (int32_t)wardCache[i].lastRssi + (int32_t)wardRssiDeltaDb) {
+        return true;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+static void recordWardApSent(const uint8_t *mac, int32_t rssi, uint32_t nowMs) {
+  size_t freeIdx   = MAC_HISTORY_LEN;
+  size_t oldestIdx = 0;
+  uint32_t maxAge  = 0;
+  for (size_t i = 0; i < MAC_HISTORY_LEN; ++i) {
+    if (wardCache[i].used) {
+      if (memcmp(wardCache[i].bssid, mac, 6) == 0) {
+        wardCache[i].lastSentMs = nowMs;
+        wardCache[i].lastRssi   = clampRssiI8(rssi);
+        return;
+      }
+      uint32_t age = nowMs - wardCache[i].lastSentMs;
+      if (age >= maxAge) {
+        maxAge    = age;
+        oldestIdx = i;
+      }
+    } else if (freeIdx == MAC_HISTORY_LEN) {
+      freeIdx = i;
+    }
+  }
+  size_t slot = (freeIdx < MAC_HISTORY_LEN) ? freeIdx : oldestIdx;
+  memcpy(wardCache[slot].bssid, mac, 6);
+  wardCache[slot].lastRssi   = clampRssiI8(rssi);
+  wardCache[slot].used       = 1;
+  wardCache[slot].lastSentMs = nowMs;
+}
+
 static void save_mac(const uint8_t *mac) {
-  memcpy(mac_history[mac_cursor].b, mac, 6);
-  mac_cursor = (mac_cursor + 1) % MAC_HISTORY_LEN;
+  recordWardApSent(mac, -90, millis());
 }
 static bool already_seen(const uint8_t *mac) {
-  for (uint8_t i = 0; i < MAC_HISTORY_LEN; ++i)
-    if (!memcmp(mac_history[i].b, mac, 6)) return true;
-  return false;
+  return !shouldSendWardAp(mac, -127, millis());
 }
 static void clear_mac_history() {
-  memset(mac_history, 0, sizeof(mac_history));
-  mac_cursor = 0;
+  memset(wardCache, 0, sizeof(wardCache));
 }
 
 // --- MAC history (deauth dedup) ---
@@ -574,6 +740,8 @@ static void addActiveChannel(uint8_t ch) {
 static void resetActiveChannels() {
   activeChannelCount = 0;
   channelIndex = 0;
+  wardBatchStep = 0;
+  dfsColdCursor = 0;
   if (bandMode == BAND_ALL || bandMode == BAND_2G)
     for (size_t i = 0; i < sizeof(channelList2g) && activeChannelCount < MAX_CHANNELS; ++i)
       activeChannels[activeChannelCount++] = channelList2g[i];
@@ -582,7 +750,7 @@ static void resetActiveChannels() {
       activeChannels[activeChannelCount++] = channelList5g[i];
 }
 static void addChannelsFromList(const String &list, bool replaceAll) {
-  if (replaceAll) { activeChannelCount = 0; channelIndex = 0; }
+  if (replaceAll) { activeChannelCount = 0; channelIndex = 0; wardBatchStep = 0; dfsColdCursor = 0; }
   String tmp = list;
   tmp.replace(" ", "");
   while (tmp.length() > 0) {
@@ -689,7 +857,7 @@ static bool ensureEspNow() {
     }
     espNowInited = true;
   }
-  esp_now_register_send_cb(nullptr);
+  esp_now_register_send_cb(onDataSent);
   memset(&peerInfo, 0, sizeof(peerInfo));
   memcpy(peerInfo.peer_addr, espNowPeerMac, 6);
   peerInfo.channel = 0;
@@ -713,11 +881,23 @@ static void sendEspNowAp(const struct_message &msg, uint8_t scanCh) {
   // Always TX on ch1 (2.4 GHz), then restore scan channel/band.
   setBandForChannel(kEspNowTxChannel);
   esp_wifi_set_channel(kEspNowTxChannel, WIFI_SECOND_CHAN_NONE);
-  esp_now_send(espNowPeerMac, (const uint8_t *)&msg, sizeof(msg));
-  // FIX3: 15 ms for async TX to complete before band switch.
-  delay(1);
-  setBandForChannel(scanCh);
-  esp_wifi_set_channel(scanCh, WIFI_SECOND_CHAN_NONE);
+  esp_now_register_send_cb(onDataSent);
+  wardTxDone = false;
+  wardTxOk   = false;
+  unsigned long t0 = millis();
+  if (esp_now_send(espNowPeerMac, (const uint8_t *)&msg, sizeof(msg)) == ESP_OK) {
+    while (!wardTxDone && (millis() - t0 < 10UL)) {
+      delay(1);
+    }
+    uint16_t pace = (wardTxPaceMs > 0) ? wardTxPaceMs : 1;
+    while (millis() - t0 < pace) {
+      delay(1);
+    }
+  }
+  if (scanCh != kEspNowTxChannel) {
+    setBandForChannel(scanCh);
+    esp_wifi_set_channel(scanCh, WIFI_SECOND_CHAN_NONE);
+  }
 }
 
 static void resetEspNow() {
@@ -753,8 +933,9 @@ static void enqueueFragment(const uint8_t *data, size_t len) {
 }
 
 static void onDataSent(const wifi_tx_info_t *, esp_now_send_status_t status) {
-  (void)status;
   fragTxDone = true;
+  wardTxOk   = (status == ESP_NOW_SEND_SUCCESS);
+  wardTxDone = true;
 }
 
 static void sendQueuedFragmentsOnCh1() {
@@ -1177,49 +1358,278 @@ static void performScanDeauth(bool allowDeauth) {
 
 
 // ─────────────────────────────────────────────
-// 19. WARDRIVING SCAN
+// 19. WARDRIVING SCAN (v1.1.0 BITMAP BATCH ENGINE)
 // ─────────────────────────────────────────────
-static int performScanOneChannel(bool sendOverEspNow, const CmdFrame *origin) {
-  if (activeChannelCount == 0) return 0;
-  uint8_t ch = activeChannels[channelIndex];
-  channelIndex = (channelIndex + 1) % activeChannelCount;
-  setBandForChannel(ch);
-  esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-  setLed(C_BLUE);
+static int dfsLowFreqIndex(uint8_t ch) {
+  if (ch < 100 || ch > 144 || ((ch - 100) % 4 != 0)) return -1;
+  return (int)((ch - 100) / 4);
+}
 
-  int n    = WiFi.scanNetworks(false, true, false, 500, ch);
-  int sent = 0;
+static void markDfsChannelHot(uint8_t ch, uint32_t nowMs) {
+  int idx = dfsLowFreqIndex(ch);
+  if (idx < 0 || (size_t)idx >= kDfsLowFreqCount) return;
+  dfsHotActive[idx]     = true;
+  dfsHotLastSeenMs[idx] = nowMs;
+}
 
-  if (n > 0) {
-    for (int i = 0; i < n; ++i) {
-      const uint8_t *bssid = WiFi.BSSID(i);
-      if (already_seen(bssid)) continue;
-      save_mac(bssid);
-      if (sendOverEspNow) {
-        struct_message msg = {};
-        WiFi.BSSIDstr(i).toCharArray(msg.bssid, sizeof(msg.bssid));
-        WiFi.SSID(i).toCharArray(msg.ssid, sizeof(msg.ssid));
-        authToShortString(WiFi.encryptionType(i)).toCharArray(msg.encryptionType, sizeof(msg.encryptionType));
-        msg.channel = (int32_t)WiFi.channel(i);
-        msg.rssi    = (int32_t)WiFi.RSSI(i);
-        msg.boardID = (int)ch;
-        sendEspNowAp(msg, kEspNowTxChannel);   // stay on TX ch after send; next iteration sets scan ch
-        sent++;
-        outPrintf("WARD|scan_ch=%u|ap_ch=%ld|rssi=%ld|enc=%s|bssid=%s|ssid=%s\n",
-                  (unsigned)ch, (long)msg.channel, (long)msg.rssi,
-                  msg.encryptionType, msg.bssid, msg.ssid);
+static bool isDfsChannelHot(uint8_t ch, uint32_t nowMs) {
+  int idx = dfsLowFreqIndex(ch);
+  if (idx < 0 || (size_t)idx >= kDfsLowFreqCount) return false;
+  if (!dfsHotActive[idx]) return false;
+  if (nowMs - dfsHotLastSeenMs[idx] >= kDfsHotTtlMs) {
+    dfsHotActive[idx] = false;
+    return false;
+  }
+  return true;
+}
+
+static void addChanMaskIfActive(uint8_t ch, uint16_t &mask2g, uint32_t &mask5g) {
+  if (!channelInActive(ch)) return;
+  uint32_t bit = CHANNEL_TO_BIT(ch);
+  if (bit == 0 || bit == BIT(0)) return;
+  if (ch <= 14) mask2g |= (uint16_t)bit;
+  else          mask5g |= bit;
+}
+
+static bool buildNextWardBatch(uint16_t &mask2g, uint32_t &mask5g, uint8_t &repCh) {
+  mask2g = 0;
+  mask5g = 0;
+  repCh  = 0;
+  if (activeChannelCount == 0) return false;
+
+  static const uint8_t kGrp2gCore[] = { 1, 6, 11, 2, 3, 4 };
+  static const uint8_t kGrp2gRest[] = { 5, 7, 8, 9, 10, 12, 13, 14 };
+  static const uint8_t kGrp5gU1[]   = { 36, 40, 44, 48 };
+  static const uint8_t kGrp5gU3[]   = { 149, 153, 157, 161, 165 };
+  static const uint8_t kGrp5gU2[]   = { 52, 56, 60, 64 };
+  static const uint8_t kGrp5gDfsA[] = { 100, 104, 108, 112 };
+  static const uint8_t kGrp5gDfsB[] = { 116, 120, 124, 128 };
+  static const uint8_t kGrp5gDfsC[] = { 132, 136, 140, 144 };
+  static const uint8_t kGrp5gDfsAll[kDfsLowFreqCount] = {
+    100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144
+  };
+
+  const uint8_t totalSteps = (wardScanMode == WARD_SCAN_FAST) ? 6 : 8;
+  uint32_t nowMs = millis();
+
+  for (uint8_t tries = 0; tries < totalSteps; ++tries) {
+    uint8_t step = wardBatchStep;
+    if (step == 0) {
+      if (wardCycleStartMs != 0) {
+        lastWardCycleMs = nowMs - wardCycleStartMs;
       }
+      wardCycleStartMs = nowMs;
     }
+    wardBatchStep = (uint8_t)((step + 1) % totalSteps);
+
+    mask2g = 0;
+    mask5g = 0;
+    repCh  = 0;
+
+    auto addGroup = [&](const uint8_t *arr, size_t len) {
+      for (size_t i = 0; i < len; ++i) {
+        if (channelInActive(arr[i])) {
+          addChanMaskIfActive(arr[i], mask2g, mask5g);
+          if (repCh == 0) repCh = arr[i];
+        }
+      }
+    };
+
+    if (step == 0) {
+      addGroup(kGrp2gCore, sizeof(kGrp2gCore));
+    } else if (step == 1) {
+      addGroup(kGrp2gRest, sizeof(kGrp2gRest));
+    } else if (step == 2) {
+      addGroup(kGrp5gU1, sizeof(kGrp5gU1));
+    } else if (step == 3) {
+      addGroup(kGrp5gU3, sizeof(kGrp5gU3));
+    } else if (step == 4) {
+      addGroup(kGrp5gU2, sizeof(kGrp5gU2));
+    } else if (wardScanMode == WARD_SCAN_FAST && step == 5) {
+      // Interleave with hard batch cap <= kMaxFastDfsPerBatch (4 ch <= 480ms):
+      // prioritize promoted hot DFS channels (round-robin), then up to 2 cold DFS channels.
+      uint8_t totalAdded = 0;
+      for (size_t scanned = 0; scanned < kDfsLowFreqCount && totalAdded < kMaxFastDfsPerBatch; ++scanned) {
+        size_t idx = dfsHotCursor % kDfsLowFreqCount;
+        dfsHotCursor = (dfsHotCursor + 1) % kDfsLowFreqCount;
+        uint8_t ch = kGrp5gDfsAll[idx];
+        if (channelInActive(ch) && isDfsChannelHot(ch, nowMs)) {
+          addChanMaskIfActive(ch, mask2g, mask5g);
+          if (repCh == 0) repCh = ch;
+          totalAdded++;
+        }
+      }
+      uint8_t coldAdded = 0;
+      for (size_t scanned = 0; scanned < kDfsLowFreqCount && coldAdded < 2 && totalAdded < kMaxFastDfsPerBatch; ++scanned) {
+        size_t idx = dfsColdCursor % kDfsLowFreqCount;
+        dfsColdCursor = (dfsColdCursor + 1) % kDfsLowFreqCount;
+        uint8_t ch = kGrp5gDfsAll[idx];
+        if (!channelInActive(ch)) continue;
+        if (isDfsChannelHot(ch, nowMs)) continue;
+        addChanMaskIfActive(ch, mask2g, mask5g);
+        if (repCh == 0) repCh = ch;
+        coldAdded++;
+        totalAdded++;
+      }
+    } else if (step == 5) {
+      addGroup(kGrp5gDfsA, sizeof(kGrp5gDfsA));
+    } else if (step == 6) {
+      addGroup(kGrp5gDfsB, sizeof(kGrp5gDfsB));
+    } else if (step == 7) {
+      addGroup(kGrp5gDfsC, sizeof(kGrp5gDfsC));
+    }
+
+    if (mask2g != 0 || mask5g != 0) return true;
+  }
+  return false;
+}
+
+static int runWardBitmapScan(uint16_t mask2g, uint32_t mask5g) {
+  if (mask2g == 0 && mask5g == 0) return 0;
+  esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+
+  wifi_scan_config_t cfg = {};
+  cfg.ssid                 = nullptr;
+  cfg.bssid                = nullptr;
+  cfg.channel              = 0;  // Must be 0 for channel_bitmap
+  cfg.show_hidden          = true;
+  cfg.scan_type            = WIFI_SCAN_TYPE_ACTIVE;
+  cfg.scan_time.active.min = wardActiveMinMs;
+  cfg.scan_time.active.max = wardActiveMaxMs;
+  cfg.scan_time.passive    = wardPassiveMs;  // Passive/DFS channels strictly passive per regulatory rules
+  cfg.home_chan_dwell_time = 0;
+  // bit0=1 explicitly bypasses the unused band; bit0=0 scans bits 1..N
+  cfg.channel_bitmap.ghz_2_channels = (mask2g != 0) ? mask2g : (uint16_t)BIT(0);
+  cfg.channel_bitmap.ghz_5_channels = (mask5g != 0) ? mask5g : (uint32_t)BIT(0);
+
+  esp_err_t err = esp_wifi_scan_start(&cfg, true);
+  if (err != ESP_OK) {
+    esp_wifi_clear_ap_list();
+    return -1;
   }
 
-  if (sendOverEspNow)
-    outPrintf("WARD|tick|scan_ch=%u|n=%d|sent=%d\n", (unsigned)ch, n, sent);
+  uint16_t count = kWardScanBufCap;
+  err = esp_wifi_scan_get_ap_records(&count, gWardScanBuf);
+  if (err != ESP_OK) {
+    esp_wifi_clear_ap_list();
+    return -1;
+  }
+  return (int)count;
+}
 
-  WiFi.scanDelete();
-  setLed(C_OFF);
-  if (origin && origin->framed)
-    sendEvt(*origin, "INFO", "ch=" + String(ch) + "|sent=" + String(sent));
+static int sendWardBatchOverEspNow(int nFound, uint8_t repCh, bool sendOverEspNow) {
+  if (nFound <= 0) return 0;
+  if (nFound > (int)kWardScanBufCap) nFound = (int)kWardScanBufCap;
+  uint32_t nowMs = millis();
+
+  // Filter new/eligible APs (gWardScanBuf is already sorted by RSSI descending by ESP-IDF)
+  uint16_t txCount = 0;
+  for (int i = 0; i < nFound && txCount < kWardScanBufCap; ++i) {
+    const wifi_ap_record_t &ap = gWardScanBuf[i];
+    if (ap.primary >= 100 && ap.primary <= 144) {
+      markDfsChannelHot(ap.primary, nowMs);
+    }
+    if (!shouldSendWardAp(ap.bssid, ap.rssi, nowMs)) continue;
+    gWardTxIndices[txCount++] = (uint8_t)i;
+  }
+
+  if (txCount == 0) return 0;
+
+  int sent = 0;
+  if (!sendOverEspNow) {
+    for (uint16_t k = 0; k < txCount; ++k) {
+      const wifi_ap_record_t &ap = gWardScanBuf[gWardTxIndices[k]];
+      recordWardApSent(ap.bssid, ap.rssi, nowMs);
+    }
+    return 0;
+  }
+
+  if (!ensureEspNow()) return 0;
+
+  // Snapshot epoch before switching to ch1: any re-entrant serial command that mutates
+  // Wi-Fi channel/ESP-NOW peer/scan state increments gWardStateEpoch and aborts this batch.
+  uint32_t batchEpoch = gWardStateEpoch;
+
+  // Single channel switch to 2.4 GHz ch1 for the entire batch
+  setBandForChannel(kEspNowTxChannel);
+  esp_wifi_set_channel(kEspNowTxChannel, WIFI_SECOND_CHAN_NONE);
+  esp_now_register_send_cb(onDataSent);
+
+  for (uint16_t k = 0; k < txCount; ++k) {
+    if (!scanRunning || !wardEnabled || gWardStateEpoch != batchEpoch) break;
+    const wifi_ap_record_t &ap = gWardScanBuf[gWardTxIndices[k]];
+
+    struct_message msg = {};
+    snprintf(msg.bssid, sizeof(msg.bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
+             ap.bssid[0], ap.bssid[1], ap.bssid[2],
+             ap.bssid[3], ap.bssid[4], ap.bssid[5]);
+    sanitizeSsid(ap.ssid, msg.ssid, sizeof(msg.ssid));
+    authToShortString(ap.authmode).toCharArray(msg.encryptionType, sizeof(msg.encryptionType));
+    uint8_t apCh = (ap.primary > 0) ? ap.primary : repCh;
+    msg.channel  = (int32_t)apCh;
+    msg.rssi     = (int32_t)ap.rssi;
+    msg.boardID  = (int)apCh;
+
+    wardTxDone = false;
+    wardTxOk   = false;
+    unsigned long tSendStart = millis();
+    esp_err_t txErr = esp_now_send(espNowPeerMac, (const uint8_t *)&msg, sizeof(msg));
+    if (txErr == ESP_OK) {
+      // Never call readSerialLines() while ESP-NOW TX is in flight (prevents channel/peer mutation)
+      while (!wardTxDone && (millis() - tSendStart < 10UL)) {
+        delay(1);
+      }
+      bool deliveryOk = (!wardTxDone) || wardTxOk;
+      if (deliveryOk) {
+        recordWardApSent(ap.bssid, ap.rssi, millis());
+        sent++;
+        apSentTotal++;
+        outPrintf("WARD|scan_ch=%u|ap_ch=%ld|rssi=%ld|enc=%s|bssid=%s|ssid=%s\n",
+                  (unsigned)apCh, (long)msg.channel, (long)msg.rssi,
+                  msg.encryptionType, msg.bssid, msg.ssid);
+      }
+
+      if (k + 1 < txCount && wardTxPaceMs > 0) {
+        while ((millis() - tSendStart < wardTxPaceMs)
+               && scanRunning && wardEnabled && gWardStateEpoch == batchEpoch) {
+          readSerialLines();
+          delay(1);
+        }
+      }
+    }
+    if (gWardStateEpoch != batchEpoch || !scanRunning || !wardEnabled) break;
+    readSerialLines();
+  }
   return sent;
+}
+
+static int performWardBatchScan(bool sendOverEspNow, const CmdFrame *origin) {
+  uint16_t mask2g = 0;
+  uint32_t mask5g = 0;
+  uint8_t  repCh  = 0;
+  if (!buildNextWardBatch(mask2g, mask5g, repCh)) return 0;
+
+  setLed(C_BLUE);
+  int n = runWardBitmapScan(mask2g, mask5g);
+  readSerialLines();
+
+  int sent = 0;
+  if (n > 0 && (!sendOverEspNow || (scanRunning && wardEnabled))) {
+    sent = sendWardBatchOverEspNow(n, repCh, sendOverEspNow);
+  }
+
+  if (sendOverEspNow) {
+    outPrintf("WARD|tick|scan_ch=%u|n=%d|sent=%d\n", (unsigned)repCh, n, sent);
+  }
+  setLed(C_OFF);
+  if (origin && origin->framed) {
+    sendEvt(*origin, "INFO", "ch=" + String(repCh) + "|sent=" + String(sent));
+  }
+  return sent;
+}
+
+static int performScanOneChannel(bool sendOverEspNow, const CmdFrame *origin) {
+  return performWardBatchScan(sendOverEspNow, origin);
 }
 
 static int performFullScanAllChannels(bool sendOverEspNow, const CmdFrame &origin) {
@@ -1229,17 +1639,19 @@ static int performFullScanAllChannels(bool sendOverEspNow, const CmdFrame &origi
   if (n > 0 && sendOverEspNow) {
     for (int i = 0; i < n; ++i) {
       const uint8_t *bssid = WiFi.BSSID(i);
-      if (already_seen(bssid)) continue;
-      save_mac(bssid);
+      int32_t rssi = WiFi.RSSI(i);
+      if (!shouldSendWardAp(bssid, rssi, millis())) continue;
+      recordWardApSent(bssid, rssi, millis());
       struct_message msg = {};
       WiFi.BSSIDstr(i).toCharArray(msg.bssid, sizeof(msg.bssid));
       WiFi.SSID(i).toCharArray(msg.ssid, sizeof(msg.ssid));
       authToShortString(WiFi.encryptionType(i)).toCharArray(msg.encryptionType, sizeof(msg.encryptionType));
       msg.channel = (int32_t)WiFi.channel(i);
-      msg.rssi    = (int32_t)WiFi.RSSI(i);
+      msg.rssi    = rssi;
       msg.boardID = (int)msg.channel;
       sendEspNowAp(msg, (uint8_t)msg.channel);
       sent++;
+      apSentTotal++;
       outPrintf("WARD|scan_ch=%ld|ap_ch=%ld|rssi=%ld|enc=%s|bssid=%s|ssid=%s\n",
                 (long)msg.channel, (long)msg.channel, (long)msg.rssi,
                 msg.encryptionType, msg.bssid, msg.ssid);
@@ -1256,7 +1668,7 @@ static void wardriveScan() {
   unsigned long now = millis();
   if (!manualScanPending && now - t_lastScan < scanInterval) return;
   manualScanPending = false;
-  performScanOneChannel(true, nullptr);
+  performWardBatchScan(true, nullptr);
   t_lastScan = millis();
 }
 
@@ -1452,9 +1864,14 @@ static void printHelp() {
   outPrintln("Commands:");
   outPrintln("  HELP");
   outPrintln("  PING              (read-only liveness check, no side effects)");
+  outPrintln("  IDENT | WHOAMI    (read-only PINGEQUA brand, device & support identity)");
   outPrintln("  QUIET             (release UART1 TX GPIO7 to Hi-Z input)");
   outPrintln("  WARD ON|OFF");
   outPrintln("  WARD HISTORY <ms>");
+  outPrintln("  SCANMODE FAST|FULL");
+  outPrintln("  DWELL <actMin> <actMax> <passive>");
+  outPrintln("  TXPACE <ms>");
+  outPrintln("  RSSIDELTA <db>");
   outPrintln("  INFO");
   outPrintln("  START | STOP");
   outPrintln("  SCAN | SCAN ALL");
@@ -1472,8 +1889,44 @@ static void printHelp() {
   outPrintln("  ESPNOW PEER <mac> / ESPNOW CH <n|0> / ESPNOW INFO");
 }
 
+static void printDeviceIdentity(bool framed, const CmdFrame *frame) {
+  String mac = WiFi.macAddress();
+  if (framed && frame) {
+    String payload = String("brand=") + kScoutCapBrand
+                   + "|device=" + kScoutCapDeviceId
+                   + "|product=" + kScoutCapProduct
+                   + "|hw=" + kScoutCapHardware
+                   + "|hwRev=" + kScoutCapHwRev
+                   + "|fw=" + kScoutCapFwVersion
+                   + "|mac=" + mac
+                   + "|url=" + kScoutCapFlashUrl
+                   + "|support=" + kScoutCapSupportUrl;
+    sendAck(*frame, payload);
+  } else {
+    outPrint("PINGEQUA|brand="); outPrint(kScoutCapBrand);
+    outPrint("|device=");        outPrint(kScoutCapDeviceId);
+    outPrint("|product=");       outPrint(kScoutCapProduct);
+    outPrint("|hw=");            outPrint(kScoutCapHardware);
+    outPrint("|hwRev=");         outPrint(kScoutCapHwRev);
+    outPrint("|fw=");            outPrint(kScoutCapFwVersion);
+    outPrint("|mac=");           outPrint(mac);
+    outPrint("|url=");           outPrint(kScoutCapFlashUrl);
+    outPrint("|support=");       outPrintln(kScoutCapSupportUrl);
+  }
+}
+
 static void printInfoConfig(const char *title) {
   outPrint("=== "); outPrint(title); outPrintln(" ===");
+  outPrint("brand: ");                   outPrintln(kScoutCapBrand);
+  outPrint("product: ");                 outPrintln(kScoutCapProduct);
+  outPrint("deviceId: ");                outPrintln(kScoutCapDeviceId);
+  outPrintf("hardware: %s (%s)\n",       kScoutCapHardware, kScoutCapHwRev);
+  outPrint("deviceMac: ");               outPrintln(WiFi.macAddress());
+  outPrintf("buildDate: %s %s\n",        __DATE__, __TIME__);
+  outPrint("uptimeMs: ");                outPrintln((unsigned long)millis());
+  outPrint("freeHeap: ");                outPrintln((unsigned long)ESP.getFreeHeap());
+  outPrint("flashUrl: ");                outPrintln(kScoutCapFlashUrl);
+  outPrint("supportUrl: ");              outPrintln(kScoutCapSupportUrl);
   outPrint("scoutCapFw: ");              outPrintln(kScoutCapFwVersion);
   outPrint("scSchema: ");                outPrintln((int)kScoutCapNvsSchema);
   outPrint("uartTxMode: ");              outPrintln(uartTxAttached ? "ACTIVE" : "QUIET_HIZ");
@@ -1538,12 +1991,20 @@ static void printInfoConfig(const char *title) {
     if (i + 1 < activeChannelCount) outPrint(",");
   }
   outPrintln();
+  outPrint("scanMode: ");     outPrintln((wardScanMode == WARD_SCAN_FAST) ? "FAST" : "FULL");
+  outPrintf("dwellMs: %u/%u/%u\n", (unsigned)wardActiveMinMs, (unsigned)wardActiveMaxMs, (unsigned)wardPassiveMs);
+  outPrint("txPaceMs: ");     outPrintln((unsigned)wardTxPaceMs);
+  outPrint("rssiDeltaDb: ");  outPrintln((unsigned)wardRssiDeltaDb);
+  outPrint("lastCycleMs: ");  outPrintln((unsigned long)lastWardCycleMs);
+  outPrint("apSentTotal: ");  outPrintln((unsigned long)apSentTotal);
 }
 
 static bool isKnownCommand(const String &upper, bool framed, const CmdFrame &frame) {
   if (framed) {
     return frame.type.equalsIgnoreCase("HELP")
         || frame.type.equalsIgnoreCase("PING")
+        || frame.type.equalsIgnoreCase("IDENT")
+        || frame.type.equalsIgnoreCase("WHOAMI")
         || frame.type.equalsIgnoreCase("QUIET")
         || frame.type.equalsIgnoreCase("INFO")
         || frame.type.equalsIgnoreCase("CONFIG")
@@ -1553,6 +2014,10 @@ static bool isKnownCommand(const String &upper, bool framed, const CmdFrame &fra
         || frame.type.equalsIgnoreCase("SCAN_ALL")
         || frame.type.equalsIgnoreCase("LIST")
         || frame.type.equalsIgnoreCase("WARD")
+        || frame.type.equalsIgnoreCase("SCANMODE")
+        || frame.type.equalsIgnoreCase("DWELL")
+        || frame.type.equalsIgnoreCase("TXPACE")
+        || frame.type.equalsIgnoreCase("RSSIDELTA")
         || frame.type.equalsIgnoreCase("START")
         || frame.type.equalsIgnoreCase("STOP")
         || frame.type.equalsIgnoreCase("SNIFF")
@@ -1563,11 +2028,16 @@ static bool isKnownCommand(const String &upper, bool framed, const CmdFrame &fra
   }
   return upper == "HELP"
       || upper == "PING"
+      || upper == "IDENT" || upper == "WHOAMI"
       || upper == "QUIET"
       || upper == "INFO" || upper == "CONFIG"
       || upper == "FACTORY" || upper == "RESET"
       || upper.startsWith("WARD HISTORY ")
       || upper == "WARD ON" || upper == "WARD OFF"
+      || upper == "SCANMODE FAST" || upper == "SCANMODE FULL"
+      || upper.startsWith("DWELL ")
+      || upper.startsWith("TXPACE ")
+      || upper.startsWith("RSSIDELTA ")
       || upper == "START" || upper == "STOP"
       || upper == "LIST"
       || upper == "SNIFF ON" || upper == "SNIFF OFF"
@@ -1658,6 +2128,14 @@ static void handleCommand(const String &line, CmdOrigin origin) {
     return;
   }
 
+  // IDENT / WHOAMI: read-only PINGEQUA brand, device & aftersales identity
+  if (upper == "IDENT" || upper == "WHOAMI"
+      || (framed && (frame.type.equalsIgnoreCase("IDENT")
+                  || frame.type.equalsIgnoreCase("WHOAMI")))) {
+    printDeviceIdentity(framed, &frame);
+    return;
+  }
+
   // HELP
   if (upper == "HELP" || (framed && frame.type.equalsIgnoreCase("HELP"))) {
     printHelp(); ack("ok"); return;
@@ -1683,9 +2161,11 @@ static void handleCommand(const String &line, CmdOrigin origin) {
   if (framed) {
     if (frame.type.equalsIgnoreCase("SCAN")) {
       if (activeChannelCount == 0) { sendErr(frame, "EMPTY", "no_channels"); return; }
+      gWardStateEpoch++;
       sendAck(frame, "ok"); scanSelectedChannelsSilent(); sendListFramed(frame); return;
     }
     if (frame.type.equalsIgnoreCase("SCAN_ALL")) {
+      gWardStateEpoch++;
       sendAck(frame, "ok"); scanAllSilent(); sendListFramed(frame); return;
     }
     if (frame.type.equalsIgnoreCase("LIST")) {
@@ -1695,9 +2175,94 @@ static void handleCommand(const String &line, CmdOrigin origin) {
 
   // WARD HISTORY <ms>
   if (upper.startsWith("WARD HISTORY ")) {
-    wardHistoryReset = (unsigned long)cmd.substring(13).toInt();
+    long v = 0;
+    if (!parseStrictInt(cmd.substring(13), v) || v < 0 || v > 3600000L) {
+      err("OUT_OF_RANGE", "0..3600000"); return;
+    }
+    wardHistoryReset = (unsigned long)v;
+    gWardStateEpoch++;
     if (framed) ack("ms=" + String(wardHistoryReset));
     else outPrintln("wardHistoryReset updated.");
+    saveState(); return;
+  }
+
+  // SCANMODE FAST|FULL
+  if (upper == "SCANMODE FAST" || upper == "SCANMODE FULL"
+      || (framed && frame.type.equalsIgnoreCase("SCANMODE"))) {
+    String m = framed ? payloadGet(frame.payload, "mode") : cmd.substring(9);
+    m.trim(); m.toUpperCase();
+    if (m != "FAST" && m != "FULL") { err("BAD_MODE", "FAST|FULL"); return; }
+    wardScanMode  = (m == "FAST") ? WARD_SCAN_FAST : WARD_SCAN_FULL;
+    wardBatchStep = 0;
+    dfsHotCursor  = 0;
+    dfsColdCursor = 0;
+    gWardStateEpoch++;
+    if (framed) ack("mode=" + m);
+    else { outPrint("ScanMode: "); outPrintln(m); }
+    saveState(); return;
+  }
+
+  // DWELL <actMin> <actMax> <passive>
+  if (upper.startsWith("DWELL ") || (framed && frame.type.equalsIgnoreCase("DWELL"))) {
+    String args = framed ? frame.payload : cmd.substring(6);
+    args.trim();
+    long vMin = 0, vMax = 0, vPas = 0;
+    bool parsedOk = false;
+    if (framed && args.indexOf("min=") >= 0) {
+      parsedOk = parseStrictInt(payloadGet(args, "min"), vMin)
+              && parseStrictInt(payloadGet(args, "max"), vMax)
+              && parseStrictInt(payloadGet(args, "pas"), vPas);
+    } else {
+      int sp1 = args.indexOf(' ');
+      if (sp1 > 0) {
+        String t1 = args.substring(0, sp1);
+        String rem1 = args.substring(sp1 + 1); rem1.trim();
+        int sp2 = rem1.indexOf(' ');
+        if (sp2 > 0) {
+          String t2 = rem1.substring(0, sp2);
+          String t3 = rem1.substring(sp2 + 1); t3.trim();
+          parsedOk = parseStrictInt(t1, vMin)
+                  && parseStrictInt(t2, vMax)
+                  && parseStrictInt(t3, vPas);
+        }
+      }
+    }
+    if (!parsedOk) {
+      err("BAD_ARGS", "DWELL <actMin> <actMax> <passive>"); return;
+    }
+    if (vMin < 10 || vMin > 500 || vMax < vMin || vMax < 20 || vMax > 1000 || vPas < 50 || vPas > 1000) {
+      err("OUT_OF_RANGE", "min=10..500 max=20..1000 pas=50..1000"); return;
+    }
+    wardActiveMinMs = (uint16_t)vMin;
+    wardActiveMaxMs = (uint16_t)vMax;
+    wardPassiveMs   = (uint16_t)vPas;
+    gWardStateEpoch++;
+    if (framed) ack("dwell=" + String(wardActiveMinMs) + "/" + String(wardActiveMaxMs) + "/" + String(wardPassiveMs));
+    else outPrintf("Dwell: %u/%u/%u ms\n", (unsigned)wardActiveMinMs, (unsigned)wardActiveMaxMs, (unsigned)wardPassiveMs);
+    saveState(); return;
+  }
+
+  // TXPACE <ms>
+  if (upper.startsWith("TXPACE ") || (framed && frame.type.equalsIgnoreCase("TXPACE"))) {
+    String val = framed ? payloadGet(frame.payload, "ms") : cmd.substring(7);
+    long v = 0;
+    if (!parseStrictInt(val, v) || v < 0 || v > 100) { err("OUT_OF_RANGE", "0..100"); return; }
+    wardTxPaceMs = (uint16_t)v;
+    gWardStateEpoch++;
+    if (framed) ack("ms=" + String(wardTxPaceMs));
+    else outPrintf("TxPace: %u ms\n", (unsigned)wardTxPaceMs);
+    saveState(); return;
+  }
+
+  // RSSIDELTA <db>
+  if (upper.startsWith("RSSIDELTA ") || (framed && frame.type.equalsIgnoreCase("RSSIDELTA"))) {
+    String val = framed ? payloadGet(frame.payload, "db") : cmd.substring(10);
+    long v = 0;
+    if (!parseStrictInt(val, v) || v < 0 || v > 40) { err("OUT_OF_RANGE", "0..40"); return; }
+    wardRssiDeltaDb = (uint8_t)v;
+    gWardStateEpoch++;
+    if (framed) ack("db=" + String(wardRssiDeltaDb));
+    else outPrintf("RssiDelta: %u dB\n", (unsigned)wardRssiDeltaDb);
     saveState(); return;
   }
 
@@ -1747,7 +2312,11 @@ static void handleCommand(const String &line, CmdOrigin origin) {
 
   // SNIFF_TIMEOUT <ms>
   if (upper.startsWith("SNIFF_TIMEOUT ")) {
-    sniffTimeoutMs = (unsigned long)cmd.substring(14).toInt();
+    long v = 0;
+    if (!parseStrictInt(cmd.substring(14), v) || v < 100L || v > 60000L) {
+      err("OUT_OF_RANGE", "100..60000"); return;
+    }
+    sniffTimeoutMs = (unsigned long)v;
     if (framed) ack("ms=" + String(sniffTimeoutMs));
     else outPrintln("sniffTimeout updated.");
     saveState(); return;
@@ -1760,6 +2329,7 @@ static void handleCommand(const String &line, CmdOrigin origin) {
   // HISTORY CLEAR
   if (upper == "HISTORY CLEAR" || (framed && frame.type.equalsIgnoreCase("HISTORY"))) {
     clear_mac_history(); clear_mac_history_deauth();
+    gWardStateEpoch++;
     if (framed) ack("ok"); else outPrintln("MAC history cleared."); return;
   }
 
@@ -1791,31 +2361,35 @@ static void handleCommand(const String &line, CmdOrigin origin) {
   }
 
   // BAND ALL|2G|5G
-  if (upper == "BAND ALL") { bandMode = BAND_ALL; resetActiveChannels(); if (framed) ack("mode=ALL"); else outPrintln("Band: ALL"); saveState(); return; }
-  if (upper == "BAND 2G")  { bandMode = BAND_2G;  resetActiveChannels(); if (framed) ack("mode=2G");  else outPrintln("Band: 2G");  saveState(); return; }
-  if (upper == "BAND 5G")  { bandMode = BAND_5G;  resetActiveChannels(); if (framed) ack("mode=5G");  else outPrintln("Band: 5G");  saveState(); return; }
+  if (upper == "BAND ALL") { bandMode = BAND_ALL; resetActiveChannels(); gWardStateEpoch++; if (framed) ack("mode=ALL"); else outPrintln("Band: ALL"); saveState(); return; }
+  if (upper == "BAND 2G")  { bandMode = BAND_2G;  resetActiveChannels(); gWardStateEpoch++; if (framed) ack("mode=2G");  else outPrintln("Band: 2G");  saveState(); return; }
+  if (upper == "BAND 5G")  { bandMode = BAND_5G;  resetActiveChannels(); gWardStateEpoch++; if (framed) ack("mode=5G");  else outPrintln("Band: 5G");  saveState(); return; }
 
   // CHAN
-  if (upper == "CHAN RESET") { resetActiveChannels(); ack("ok"); if (!framed) outPrintln("Channels reset."); saveState(); return; }
-  if (upper == "CHAN CLEAR") { activeChannelCount = 0; channelIndex = 0; ack("ok"); if (!framed) outPrintln("Channels cleared."); saveState(); return; }
+  if (upper == "CHAN RESET") { resetActiveChannels(); gWardStateEpoch++; ack("ok"); if (!framed) outPrintln("Channels reset."); saveState(); return; }
+  if (upper == "CHAN CLEAR") { activeChannelCount = 0; channelIndex = 0; gWardStateEpoch++; ack("ok"); if (!framed) outPrintln("Channels cleared."); saveState(); return; }
   if (upper.startsWith("CHAN SET ") || upper.startsWith("MULTI CHAN_SET ")) {
     int off = upper.startsWith("MULTI CHAN_SET ") ? 15 : 9;
     addChannelsFromList(cmd.substring(off), true);
     updateBandModeFromActiveChannels();
+    gWardStateEpoch++;
     ack("ok"); if (!framed) outPrintln("Channels set."); saveState(); return;
   }
   if (upper.startsWith("CHAN ADD ")) {
     addChannelsFromList(cmd.substring(9), false);
     updateBandModeFromActiveChannels();
+    gWardStateEpoch++;
     ack("ok"); if (!framed) outPrintln("Channels added."); saveState(); return;
   }
 
   // SCAN / SCAN ALL
   if (upper == "SCAN") {
+    gWardStateEpoch++;
     if (!framed) outPrintln("Manual scan requested.");
     scanSelectedChannelsSilent(); listLastScan(); ack("ok"); return;
   }
   if (upper == "SCAN ALL") {
+    gWardStateEpoch++;
     if (!framed) outPrintln("Full scan requested (REFERENCE).");
     scanAllSilent(); listLastScan(); ack("ok"); return;
   }
@@ -1883,12 +2457,12 @@ static void handleCommand(const String &line, CmdOrigin origin) {
     if (sub == "PEER") {
       String mac = framed ? payloadGet(frame.payload, "mac") : cmd.substring(cmd.lastIndexOf(' ') + 1);
       mac.trim();
-      if (parseMac(mac, espNowPeerMac)) { espNowReady = false; ack("peer=" + mac); }
+      if (parseMac(mac, espNowPeerMac)) { espNowReady = false; gWardStateEpoch++; ack("peer=" + mac); }
       else err("BAD_MAC", "format");
       return;
     }
     if (sub == "CH") {
-      espNowChannel = 1; espNowReady = false;
+      espNowChannel = 1; espNowReady = false; gWardStateEpoch++;
       ack("ch=" + String(espNowChannel)); return;
     }
     if (sub == "INFO") {
@@ -1961,12 +2535,19 @@ void setup() {
   uartTxAttached = false;
 
   WiFi.mode(WIFI_STA);
+  esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
   esp_wifi_set_max_tx_power(84);
 
   loadState();  // Restore persisted state (or reset legacy/empty NVS via scSchema=1)
 
   clear_mac_history();
   clear_mac_history_deauth();
+
+  // USB-CDC boot identity banner only (never write UART1 so GPIO7 stays Hi-Z)
+  Serial.printf("PINGEQUA|boot|brand=%s|device=%s|product=%s|hw=%s|hwRev=%s|fw=%s|mac=%s\n",
+                kScoutCapBrand, kScoutCapDeviceId, kScoutCapProduct,
+                kScoutCapHardware, kScoutCapHwRev, kScoutCapFwVersion,
+                WiFi.macAddress().c_str());
 }
 
 void loop() {
@@ -1977,9 +2558,9 @@ void loop() {
   if ((scanRunning || manualScanPending)
       && (manualScanPending || now - t_lastScan >= scanInterval)) {
     if (wardEnabled) {
-      // Wardriving: passive scan + ESP-NOW send, no deauth/sniff.
-      performScanOneChannel(true, nullptr);
-      t_lastScan        = now;
+      // Wardriving: high-speed dual-band bitmap batch scan + paced ESP-NOW send.
+      performWardBatchScan(true, nullptr);
+      t_lastScan        = millis();
       manualScanPending = false;
     } else {
       if (sniffEnabled && !deauthEnabled) {
@@ -1990,7 +2571,7 @@ void loop() {
                   (unsigned)ch, (unsigned long)sniffTimeoutMs);
         outPrintln("=== Waiting for EAPOL + Beacon ===");
         sniffOnlyOneChannel(ch);
-        t_lastScan        = now;
+        t_lastScan        = millis();
         manualScanPending = false;
       } else {
         performScanDeauth(deauthEnabled);
@@ -2001,10 +2582,6 @@ void loop() {
   if (now - t_lastClear >= historyReset) {
     clear_mac_history_deauth();
     t_lastClear = now;
-  }
-  if (wardHistoryReset > 0 && (now - t_lastClearWard >= wardHistoryReset)) {
-    clear_mac_history();
-    t_lastClearWard = now;
   }
 }
 

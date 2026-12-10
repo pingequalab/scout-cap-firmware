@@ -10,7 +10,7 @@ import re
 import struct
 import sys
 
-FW_VERSION = "1.0.0"
+FW_VERSION = "1.1.0"
 MAX_FLASH_BYTES = 4 * 1024 * 1024
 APP0_MAX_BYTES = 0x140000  # default.csv app0 partition size (1,310,720 bytes)
 
@@ -228,18 +228,20 @@ def verify_binaries(gate: GateChecker) -> None:
             f"{len(blob)} B",
         )
 
-    # Embedded binary markers (USB-CDC HWCDC + firmware self-ID)
+    # Embedded binary markers (USB-CDC HWCDC + firmware self-ID + exact FW_VERSION)
     for token in (
         b"ARDUINO_HW_CDC_EVENTS",
         b"CDCOnBoot=cdc",
         b"scoutCapFw",
         b"scSchema",
         b"PONG scoutCapFw=",
+        b"PINGEQUA|brand=",
+        f"{FW_VERSION}\x00".encode("ascii"),
         b"QUIET_HIZ",
     ):
         gate.check(
             token in app and token in merged,
-            f"binary contains marker {token.decode('ascii')}",
+            f"binary contains marker {token!r}",
         )
 
     elf_path = SCRIPT_DIR / ".build" / "scout-cap-c5.ino.elf"
@@ -382,8 +384,9 @@ def verify_six_fixes(gate: GateChecker) -> None:
     )
     gate.check(
         'outPrint("scoutCapFw: ");' in info_fn
-        and f'kScoutCapFwVersion = "{FW_VERSION}"' in ino,
-        "Fix 6b: INFO prints scoutCapFw: 1.0.0",
+        and f'kScoutCapFwVersion = "{FW_VERSION}"' in ino
+        and f'FW_VERSION="{FW_VERSION}"' in build_sh,
+        f"Fix 6b: INFO prints scoutCapFw: {FW_VERSION} and matches build.sh",
     )
     gate.check(
         ping_block is not None
@@ -391,6 +394,173 @@ def verify_six_fixes(gate: GateChecker) -> None:
         and "scanRunning" not in ping_block.group(0)
         and 'PONG scoutCapFw=' in ping_block.group(0),
         "Fix 6c: PING is strictly read-only with zero side effects",
+    )
+
+    # Fix 7: v1.1.0 High-speed dual-band bitmap Wardriving engine invariants (anti-false-green regex/AST checks)
+    bitmap_scan_fn = extract_function(ino, "static int runWardBitmapScan(")
+    batch_tx_fn = extract_function(ino, "static int sendWardBatchOverEspNow(")
+    build_batch_fn = extract_function(ino, "static bool buildNextWardBatch(")
+    add_mask_fn = extract_function(ino, "static void addChanMaskIfActive(")
+    sanitize_fn = extract_function(ino, "static void sanitizeSsid(")
+    parse_int_fn = extract_function(ino, "static bool parseStrictInt(")
+
+    gate.check(
+        "esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);" in setup_fn
+        and bool(re.search(r"cfg\.channel\s*=\s*0;", bitmap_scan_fn))
+        and bool(re.search(r"cfg\.scan_time\.active\.min\s*=\s*wardActiveMinMs;", bitmap_scan_fn))
+        and bool(re.search(r"cfg\.scan_time\.active\.max\s*=\s*wardActiveMaxMs;", bitmap_scan_fn))
+        and bool(re.search(r"cfg\.scan_time\.passive\s*=\s*wardPassiveMs;", bitmap_scan_fn))
+        and bool(
+            re.search(
+                r"cfg\.channel_bitmap\.ghz_2_channels\s*=\s*\(mask2g\s*!=\s*0\)\s*\?\s*mask2g\s*:\s*\(uint16_t\)BIT\(0\);",
+                bitmap_scan_fn,
+            )
+        )
+        and bool(
+            re.search(
+                r"cfg\.channel_bitmap\.ghz_5_channels\s*=\s*\(mask5g\s*!=\s*0\)\s*\?\s*mask5g\s*:\s*\(uint32_t\)BIT\(0\);",
+                bitmap_scan_fn,
+            )
+        )
+        and "esp_wifi_scan_start(&cfg, true)" in bitmap_scan_fn
+        and "esp_wifi_scan_get_ap_records(&count, gWardScanBuf)" in bitmap_scan_fn
+        and "CHANNEL_TO_BIT(ch)" in add_mask_fn
+        and "bit == BIT(0)" in add_mask_fn,
+        "Fix 7a: bitmap scan enforces WIFI_BAND_MODE_AUTO, channel=0, exact BIT(0) bypass polarity & CHANNEL_TO_BIT guard",
+    )
+    gate.check(
+        bool(re.search(r"static uint16_t\s+wardActiveMinMs\s*=\s*30;", ino))
+        and bool(re.search(r"static uint16_t\s+wardActiveMaxMs\s*=\s*85;", ino))
+        and bool(re.search(r"static uint16_t\s+wardPassiveMs\s*=\s*120;", ino))
+        and bool(re.search(r"static uint16_t\s+wardTxPaceMs\s*=\s*18;", ino))
+        and bool(re.search(r"static uint8_t\s+wardRssiDeltaDb\s*=\s*8;", ino))
+        and bool(re.search(r"wardActiveMinMs\s*=\s*30;", reset_fn))
+        and bool(re.search(r"wardPassiveMs\s*=\s*120;", reset_fn))
+        and bool(re.search(r"wardTxPaceMs\s*=\s*18;", reset_fn))
+        and 'prefs.getUShort("dwellMin", 30)' in load_fn
+        and 'prefs.getUShort("txPaceMs", 18)' in load_fn
+        and "if (dPas < 50)" in load_fn
+        and "if (wardHistoryReset > 3600000UL)" in load_fn
+        and "v < 0 || v > 3600000L" in handle_fn
+        and "vMin < 10 || vMin > 500 || vMax < vMin || vMax < 20 || vMax > 1000 || vPas < 50 || vPas > 1000" in handle_fn
+        and "v < 0 || v > 100" in handle_fn
+        and "v < 0 || v > 40" in handle_fn,
+        "Fix 7b: regulatory-safe dwell (30/85/120 ms), TX pacing (18 ms), resetState defaults, loadState clamp & handleCommand bounds",
+    )
+    gate.check(
+        "#define MAC_HISTORY_LEN 512" in ino
+        and "struct WardCacheEntry" in ino
+        and "static_assert(sizeof(struct_message) == 124," in ino
+        and "shouldSendWardAp(" in batch_tx_fn
+        and "recordWardApSent(" in batch_tx_fn
+        and "kWardRssiBoostMinGapMs" in ino,
+        "Fix 7c: 512-slot static sliding-TTL dedup cache, 124B struct_message assert & RSSI boost re-report",
+    )
+    # Verify in-flight TX wait loop does NOT call readSerialLines() (re-entrancy guard)
+    inflight_match = re.search(r"while\s*\(!wardTxDone.*?\}", batch_tx_fn, re.S)
+    gate.check(
+        "setBandForChannel(kEspNowTxChannel);" in batch_tx_fn
+        and "esp_wifi_set_channel(kEspNowTxChannel, WIFI_SECOND_CHAN_NONE);" in batch_tx_fn
+        and "uint32_t batchEpoch = gWardStateEpoch;" in batch_tx_fn
+        and "gWardStateEpoch != batchEpoch" in batch_tx_fn
+        and inflight_match is not None
+        and "readSerialLines" not in inflight_match.group(0)
+        and "sanitizeSsid(ap.ssid, msg.ssid, sizeof(msg.ssid));" in batch_tx_fn
+        and "c < 0x20 || c == 0x7F || c == '|'" in sanitize_fn
+        and "out[i] = '\\0';" in sanitize_fn
+        and "strtol(" in parse_int_fn
+        and "kMaxFastDfsPerBatch" in build_batch_fn
+        and "isDfsChannelHot(" in build_batch_fn,
+        "Fix 7d: epoch re-entrancy guard, no serial polling during in-flight TX, SSID sanitization, strict int parser & DFS batch cap",
+    )
+    gate.check(
+        'outPrint("scanMode: ");' in info_fn
+        and 'outPrintf("dwellMs:' in info_fn
+        and 'outPrint("txPaceMs: ");' in info_fn
+        and 'outPrint("rssiDeltaDb: ");' in info_fn
+        and 'outPrint("lastCycleMs: ");' in info_fn,
+        "Fix 7e: INFO reports v1.1.0 scan engine telemetry fields",
+    )
+
+    # Fix 8: PINGEQUA brand identity, aftersales metadata & esp_app_desc_t binary stamp
+    ident_fn = extract_function(ino, "static void printDeviceIdentity(")
+    known_cmd_fn = extract_function(ino, "static bool isKnownCommand(")
+    ident_block = re.search(r"// IDENT / WHOAMI:.*?return;\s*\}", handle_fn, re.S)
+    gate.check(
+        'kScoutCapBrand      = "PINGEQUA"' in ino
+        and 'kScoutCapProduct    = "Scout Cap"' in ino
+        and 'kScoutCapDeviceId   = "scout-cap"' in ino
+        and 'kScoutCapFlashUrl   = "https://flash.pingequa.com/devices/scout-cap"' in ino
+        and 'kScoutCapSupportUrl = "https://www.pingequa.com"' in ino
+        and 'frame.type.equalsIgnoreCase("IDENT")' in known_cmd_fn
+        and 'frame.type.equalsIgnoreCase("WHOAMI")' in known_cmd_fn
+        and 'upper == "IDENT" || upper == "WHOAMI"' in known_cmd_fn
+        and 'outPrint("PINGEQUA|brand=");' in ident_fn
+        and 'outPrint("|device=");' in ident_fn
+        and 'outPrint("|fw=");' in ident_fn
+        and "if (framed && frame)" in ident_fn
+        and "sendAck(*frame, payload);" in ident_fn
+        and "saveState" not in ident_fn
+        and "resetState" not in ident_fn
+        and "esp_wifi_set_" not in ident_fn
+        and "uartTxAttach" not in ident_fn
+        and ident_block is not None
+        and "saveState" not in ident_block.group(0)
+        and "scanRunning" not in ident_block.group(0),
+        "Fix 8a: IDENT/WHOAMI is registered in isKnownCommand, read-only, and emits framed/plain PINGEQUA identity",
+    )
+    gate.check(
+        'outPrint("brand: ");' in info_fn
+        and 'outPrint("product: ");' in info_fn
+        and 'outPrint("deviceId: ");' in info_fn
+        and 'outPrint("deviceMac: ");' in info_fn
+        and 'outPrint("flashUrl: ");' in info_fn
+        and 'outPrint("supportUrl: ");' in info_fn
+        and 'Serial.printf("PINGEQUA|boot|brand=%s|device=%s|' in setup_fn
+        and '|fw=%s|' in setup_fn
+        and not re.search(r'(?:outPrint|outPrintf|SerialUART\.[a-zA-Z0-9_]+)\s*\([^;]*PINGEQUA\|boot', ino),
+        "Fix 8b: INFO exposes brand/support metadata & USB boot banner never writes UART1",
+    )
+    app_bytes = (RELEASE_DIR / f"scout-cap-v{FW_VERSION}.app.bin").read_bytes()
+    merged_bytes = (RELEASE_DIR / f"scout-cap-v{FW_VERSION}.merged.bin").read_bytes()
+    desc_magic = struct.unpack_from("<I", app_bytes, 0x20)[0]
+    desc_ver = app_bytes[0x30:0x50].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+    desc_proj = app_bytes[0x50:0x70].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+    # Re-verify XOR checksum and SHA-256 footer on patched app.bin
+    seg_cnt = app_bytes[1]
+    hash_appended = app_bytes[23]
+    pos = 24
+    xor_sum = 0xEF
+    seg_bounds_ok = True
+    for _ in range(seg_cnt):
+        if pos + 8 > len(app_bytes):
+            seg_bounds_ok = False
+            break
+        _la, slen = struct.unpack_from("<II", app_bytes, pos)
+        pos += 8
+        if pos + slen > len(app_bytes):
+            seg_bounds_ok = False
+            break
+        for b in app_bytes[pos : pos + slen]:
+            xor_sum ^= b
+        pos += slen
+    ck_off = ((pos + 16) // 16) * 16 - 1
+    ck_ok = seg_bounds_ok and ck_off < len(app_bytes) and app_bytes[ck_off] == xor_sum
+    hash_ok = (
+        hash_appended == 1
+        and len(app_bytes) == ck_off + 33
+        and hashlib.sha256(app_bytes[: ck_off + 1]).digest() == app_bytes[ck_off + 1 : ck_off + 33]
+    )
+    merged_match = merged_bytes[0x10000 : 0x10000 + len(app_bytes)] == app_bytes
+    gate.check(
+        desc_magic == 0xABCD5432
+        and desc_proj == "PINGEQUA-scout-cap"
+        and desc_ver == FW_VERSION
+        and ck_ok
+        and hash_ok
+        and merged_match,
+        f"Fix 8c: esp_app_desc_t stamped ({desc_proj} {desc_ver}) with valid XOR checksum, SHA-256 & merged.bin sync",
+        f"magic={desc_magic:#x}, proj={desc_proj!r}, ver={desc_ver!r}, ck_ok={ck_ok}, hash_ok={hash_ok}, merged_match={merged_match}",
     )
 
 

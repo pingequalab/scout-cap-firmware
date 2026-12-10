@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-FW_VERSION="1.0.0"
+FW_VERSION="1.1.0"
 BUILD_DIR="${SCRIPT_DIR}/.build"
 RELEASE_DIR="${REPO_ROOT}/release/firmware/scout-cap-v${FW_VERSION}"
 FQBN="esp32:esp32:esp32c5:CDCOnBoot=cdc,CPUFreq=240,FlashFreq=80,FlashMode=dio,FlashSize=4M,PartitionScheme=default,PSRAM=disabled,DebugLevel=none,EraseFlash=none,JTAGAdapter=default,ZigbeeMode=default,MatterNetwork=default"
@@ -63,6 +63,77 @@ cp -f "${BOOT_APP0_SRC}" "${RELEASE_DIR}/boot_app0.bin"
 cp -f "${APP_SRC}"       "${RELEASE_DIR}/scout-cap-v${FW_VERSION}.app.bin"
 cp -f "${MERGED_SRC}"    "${RELEASE_DIR}/scout-cap-v${FW_VERSION}.merged.bin"
 
+# Stamp PINGEQUA brand metadata into ESP-IDF esp_app_desc_t (offset 0x20 in app.bin)
+# and recalculate ESP32-C5 image XOR checksum + SHA-256 validation digest; mirror into merged.bin@0x10000.
+python3 - "${FW_VERSION}" "${RELEASE_DIR}/scout-cap-v${FW_VERSION}.app.bin" "${RELEASE_DIR}/scout-cap-v${FW_VERSION}.merged.bin" <<'PY'
+import hashlib
+import pathlib
+import struct
+import sys
+
+fw_version = sys.argv[1]
+app_path = pathlib.Path(sys.argv[2])
+merged_path = pathlib.Path(sys.argv[3])
+
+orig_app = app_path.read_bytes()
+buf = bytearray(orig_app)
+
+if len(buf) < 0x120 or buf[0] != 0xE9:
+    raise SystemExit("ERROR: invalid ESP32 image header in app.bin")
+
+seg_count = buf[1]
+hash_appended = buf[23]
+app_desc_off = 0x20
+magic = struct.unpack_from("<I", buf, app_desc_off)[0]
+if magic != 0xABCD5432:
+    raise SystemExit(f"ERROR: unexpected esp_app_desc_t magic {magic:#x} at 0x20")
+
+def pack_fixed_str(val: str, width: int) -> bytes:
+    raw = val.encode("ascii")
+    if len(raw) >= width:
+        raise SystemExit(f"ERROR: string too long for {width}B field: {val!r}")
+    return raw + b"\x00" * (width - len(raw))
+
+# esp_app_desc_t layout: magic(4), secure_version(4), reserv1(8), version(32), project_name(32)
+buf[app_desc_off + 16 : app_desc_off + 48] = pack_fixed_str(fw_version, 32)
+buf[app_desc_off + 48 : app_desc_off + 80] = pack_fixed_str("PINGEQUA-scout-cap", 32)
+
+# Walk segments to compute ESP image XOR checksum (seed 0xEF over all segment payloads)
+pos = 24
+xor_sum = 0xEF
+for _ in range(seg_count):
+    _load_addr, seg_len = struct.unpack_from("<II", buf, pos)
+    pos += 8
+    seg_end = pos + seg_len
+    if seg_end > len(buf):
+        raise SystemExit("ERROR: truncated segment in app.bin")
+    for b in buf[pos:seg_end]:
+        xor_sum ^= b
+    pos = seg_end
+
+# Checksum byte sits at the last byte of the 16-byte aligned block following segments
+checksum_off = ((pos + 16) // 16) * 16 - 1
+expected_len = checksum_off + 1 + (32 if hash_appended == 1 else 0)
+if expected_len != len(buf):
+    raise SystemExit(f"ERROR: image length mismatch (expected {expected_len}, actual {len(buf)})")
+
+buf[checksum_off] = xor_sum
+if hash_appended == 1:
+    digest = hashlib.sha256(bytes(buf[: checksum_off + 1])).digest()
+    buf[checksum_off + 1 : checksum_off + 33] = digest
+
+patched_app = bytes(buf)
+app_path.write_bytes(patched_app)
+
+merged = bytearray(merged_path.read_bytes())
+app_flash_off = 0x10000
+if merged[app_flash_off : app_flash_off + len(orig_app)] != orig_app:
+    raise SystemExit("ERROR: merged.bin@0x10000 does not match original app.bin")
+merged[app_flash_off : app_flash_off + len(patched_app)] = patched_app
+merged_path.write_bytes(bytes(merged))
+print(f"    Stamped esp_app_desc_t: project_name=PINGEQUA-scout-cap version={fw_version} checksum=0x{xor_sum:02x}")
+PY
+
 (
   cd "${RELEASE_DIR}"
   shasum -a 256 \
@@ -110,6 +181,13 @@ for src_name in ("scout-cap-c5.ino", "Adafruit_NeoPixel.h", "build.sh", "verify_
         sources[src_name] = sha256_file(sp)
 
 meta = {
+    "brand": "PINGEQUA",
+    "product": "Scout Cap",
+    "device_id": "scout-cap",
+    "hardware": "ESP32-C5HF4-4MB",
+    "hw_revision": "V1.7",
+    "flash_url": "https://flash.pingequa.com/devices/scout-cap",
+    "support_url": "https://www.pingequa.com",
     "version": fw_version,
     "chip": "esp32c5",
     "flash_size": "4MB",

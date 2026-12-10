@@ -1,12 +1,13 @@
-# Scout Cap Firmware (`ESP32-C5`)
+# Evil-M5Project Official ESP32-C5 Firmware — Tuned for PINGEQUA Scout Cap
 
-Open-source dual-band (2.4 GHz & 5 GHz) companion firmware for the **PINGEQUA Scout Cap** expansion module for the **M5Stack Cardputer-ADV**.
+> **Upstream Origin (Official Firmware):** This is **not** a separate third-party firmware — it is the **official [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) ESP32-C5 companion firmware** (`slave/C5-Slave/slave_unified_C5.ino`, MIT License by `7h30th3r0n3`), lightly tuned for the **PINGEQUA Scout Cap** (`ESP32-C5HF4`, 4 MB Flash) expansion module for the **M5Stack Cardputer-ADV**.
 
-Based on [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) (`slave/C5-Slave/slave_unified_C5.ino`, MIT License) and 100% wire-protocol compatible with **Evil-Cardputer** (`v1.5.9` and compatible masters), with targeted hardware, regulatory, speed, and identity refinements for the Scout Cap 4 MB `ESP32-C5HF4` board.
+All wire protocols, serial commands, and 124-byte ESP-NOW payloads remain **100% compatible with official Evil-Cardputer** (`v1.5.9` and compatible masters). PINGEQUA's changes are strictly limited to targeted hardware-safety, default-config, scan-pacing, and Web Serial auto-detection refinements listed below.
 
+- **Official Upstream Project**: [7h30th3r0n3/Evil-M5Project](https://github.com/7h30th3r0n3/Evil-M5Project) (`slave/C5-Slave/slave_unified_C5.ino`, MIT License by `7h30th3r0n3`)
 - **Web Flasher**: [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)
 - **Releases & SHA-256 Checksums**: [GitHub Releases](https://github.com/pingequalab/scout-cap-firmware/releases)
-- **Support**: [www.pingequa.com](https://www.pingequa.com)
+- **Hardware Support**: [www.pingequa.com](https://www.pingequa.com)
 - **License**: MIT (see [`LICENSE`](LICENSE))
 
 ---
@@ -28,9 +29,9 @@ Based on [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Pr
 
 ---
 
-## What Changed vs. Upstream `slave_unified_C5.ino`
+## Targeted Refinements Over Official `slave_unified_C5.ino`
 
-This repository preserves 100% command and ESP-NOW payload compatibility with `Evil-M5Project` while adding eight targeted improvements (v1.0.0–v1.1.0):
+This repository builds directly on the official `Evil-M5Project` ESP32-C5 slave firmware (`slave/C5-Slave/slave_unified_C5.ino`), keeping 100% command and ESP-NOW payload compatibility while applying eight targeted hardware & usability refinements for Scout Cap (v1.0.0–v1.1.0):
 
 1. **Safe passive Wardriving defaults**: Boots with `wardEnabled=ON`, `scanRunning=ON`, `deauthEnabled=OFF`, `sniffEnabled=OFF`, `sniffSendEspNowEnabled=OFF`, `bandMode=ALL`, `espNowChannel=1`. Plug-and-play with Cardputer-ADV `21 Wardriving Master` while never transmitting unsolicited frames.
 2. **Mode-switch deadlock fix**: `DEAUTH ON` and `SNIFF ON` automatically clear `wardEnabled=false` so explicit mode transitions take effect immediately.
@@ -149,5 +150,6 @@ Requires [`arduino-cli`](https://arduino.github.io/arduino-cli/) with `esp32:esp
 
 ## Upstream Attribution & Responsible Use
 
-- Upstream project: [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) by `7h30th3r0n3` (MIT License).
+- **Official Firmware Author & Upstream Repository**: [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) by `7h30th3r0n3` (`slave/C5-Slave/slave_unified_C5.ino`, MIT License). Full credit for the core ESP32-C5 companion firmware architecture, protocol, and Evil-Cardputer integration belongs to `7h30th3r0n3`.
+- **Hardware Tuning & Maintenance**: `PINGEQUA_Lab` (targeted Scout Cap hardware-safety, passive default, scan scheduling, and Web Serial identity refinements).
 - This firmware is provided for **educational research, RF diagnostics, and authorized security testing** on networks you own or have explicit written permission to test. Users are solely responsible for complying with local radio-frequency and cybersecurity regulations (such as FCC Part 15, CE/RED, and equivalent local laws).

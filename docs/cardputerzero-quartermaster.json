@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "record_type": "integration-acceptance-reference",
+  "title": "Scout Cap GPIO FLOW on CardputerZero in Quartermaster",
+  "document": "cardputerzero-quartermaster.md",
+  "purpose": "Describe a reviewed integration and its evidence. This is not an installer, executable policy, firmware download manifest or authorization to bypass runtime checks.",
+  "scope": {
+    "host": "CardputerZero",
+    "board": "PINGEQUA Scout Cap",
+    "host_profile": "cm0-rpi-fw-uart-38400-v1",
+    "host_module": "Raspberry Pi Compute Module 0 Rev 1.0",
+    "kernel": "6.18.39+rpt-rpi-v8",
+    "other_hosts_qualified": false,
+    "hardware_sample": "One cap and one reviewed CardputerZero setup",
+    "physical_workflow": "Detached USB flashing, then seated operation with Scout USB unplugged"
+  },
+  "sources": {
+    "upstream_release": {
+      "repository": "https://github.com/pingequalab/scout-cap-firmware",
+      "commit": "a75decfa40c0460175905d20198c7ed635d31fea",
+      "license": "MIT"
+    },
+    "companion_core": {
+      "repository": "https://github.com/pingequalab/esp32-c5-companion",
+      "commit": "c09a279284af36f067e3c6e422f6c4f0a7e4eba6",
+      "version": "0.2.0",
+      "code_license": "MIT",
+      "c5_plus_specification_license": "CC0-1.0"
+    },
+    "quartermaster_implementation": {
+      "repository": "https://github.com/valleytechsolutions/Quartermaster",
+      "commit": "fec76059787eee75f033240bd8ce8a950d695b43",
+      "root_license": "GPL-3.0",
+      "component_notices_apply": true
+    },
+    "quartermaster_acceptance": {
+      "url": "https://github.com/valleytechsolutions/Quartermaster/blob/9521950719d1d30d9e9064efa67609badc63879d/docs/Scout-GPIO-Flow.md",
+      "commit": "9521950719d1d30d9e9064efa67609badc63879d",
+      "path": "docs/Scout-GPIO-Flow.md"
+    },
+    "quartermaster_factory_check": {
+      "url": "https://github.com/valleytechsolutions/Quartermaster/blob/fec76059787eee75f033240bd8ce8a950d695b43/docs/Scout-Cap.md"
+    },
+    "firmware_uart_driver": {
+      "url": "https://github.com/raspberrypi/linux/blob/2ce6281c8e148e1b42e9eafa5826a3b5b8afc557/drivers/tty/serial/rpi-fw-uart.c"
+    },
+    "hardware_reference": {
+      "url": "https://www.pingequa.com/products/cardputer-adv-scout-cap",
+      "mutable_vendor_reference": true
+    },
+    "factory_flasher": {
+      "url": "https://flash.pingequa.com/devices/scout-cap",
+      "provides_flow_image": false
+    }
+  },
+  "connector": {
+    "numbering": "Scout/Cardputer 14-contact EXT connector; host_gpio values use BCM numbering, not Raspberry Pi physical header positions",
+    "signals": [
+      {"ext_contact": 13, "host_gpio": 7, "host_direction": "TX", "scout_signal": "C5 GPIO6 RX", "owner": "prepared firmware UART"},
+      {"ext_contact": 5, "host_gpio": 22, "host_direction": "RX", "scout_signal": "C5 GPIO7 TX", "owner": "prepared firmware UART"},
+      {"ext_contact": 14, "host_gpio": 15, "host_direction": "RX", "scout_signal": "GNSS TX", "owner": "existing GPS path"},
+      {"ext_contact": 12, "host_gpio": 14, "host_direction": "TX", "scout_signal": "GNSS RX", "owner": "existing GPS path"},
+      {"ext_contact": 6, "scout_signal": "5VOUT supply", "owner": "shared top supply manager"},
+      {"ext_contact": 4, "scout_signal": "ground"},
+      {"ext_contact": 3, "host_gpio": 23, "scout_signal": "Q_RST", "driven_by_integration": false}
+    ],
+    "gps_routed_through_c5": false,
+    "gps_baud_changed_by_integration": false,
+    "seated_usb_qualified": false,
+    "additional_accessory_current_budget_established": false,
+    "gpio_voltage_tolerance_inferred_from_power_contact": false
+  },
+  "flow_image": {
+    "version": "1.3.2-scout-gpio-exp.3",
+    "board": "scout-c5",
+    "capability": "gpio-flow2",
+    "transport": "scout-gpio-poll-v2",
+    "chip": "esp32c5",
+    "flash_size": "4MB",
+    "flash_mode": "dio",
+    "flash_frequency": "80m",
+    "merged_file": "quartermaster-node-1.3.2-scout-gpio-exp.3-esp32c5.bin",
+    "merged_offset": 0,
+    "merged_size": 1143968,
+    "merged_sha256": "709974203e296cf7df11ff3b878b60341d94879fa4ee31318f77a5c3f501b7a3",
+    "application_offset": 131072,
+    "manifest_path": "quartermaster/assets/node/scout/gpio/quartermaster-node.json",
+    "build_script": "firmware/quartermaster-node/build-scout-gpio-flow.sh",
+    "factory_partition_layout_interchangeable": false
+  },
+  "transport": {
+    "port": "/dev/ttyRFU0",
+    "baudrate": 38400,
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": 1,
+    "hardware_flow_control": false,
+    "software_flow_control": false,
+    "version": 2,
+    "request_wire_bytes": 24,
+    "request_payload_bytes": 6,
+    "reply_wire_bytes": 31,
+    "reply_payload_bytes": 21,
+    "maximum_native_line_bytes": 240,
+    "maximum_outstanding_transactions": 1,
+    "transaction_timeout_seconds": 0.5,
+    "write_burst_bytes": 4,
+    "write_gap_seconds": 0.001,
+    "crc": {"name": "CRC-16/CCITT", "polynomial": "0x1021", "initial": "0xffff", "reflected": false, "final_xor": 0},
+    "crc_is_authentication": false,
+    "record_slots": 16,
+    "maximum_data_slots": 12,
+    "maximum_control_slots": 15,
+    "maximum_control_burst_before_waiting_data": 4,
+    "idle_lease_seconds": 30,
+    "maximum_native_records_per_session": 65535,
+    "maximum_native_commands_per_session": 65535,
+    "automatic_session_renewal": false,
+    "physical_retry_after_ambiguous_io": false,
+    "tx_high_impedance_at_boot_and_release": true
+  },
+  "placement": {
+    "clock_rate_error_bound_ppm": 10000,
+    "clock_rate_bound_measured": false,
+    "maximum_observation_age_ms": 15000,
+    "maximum_interval_width_ms": 1000,
+    "maximum_clock_roundtrip_seconds": 0.5,
+    "maximum_clock_sample_age_seconds": 1.0,
+    "historical_placement_explicitly_enabled": true,
+    "gps_history_required": true,
+    "unknown_timing_remains_unplaced": true,
+    "ble_and_legacy_wireless_relay_timing_qualified": false
+  },
+  "recovery": {
+    "explicit_user_action": true,
+    "requires_inactive_recording_and_recon": true,
+    "requires_quarantined_port_and_exclusive_lease": true,
+    "silent_wait_seconds": 32,
+    "pending_host_transmit_bytes_required": 0,
+    "maximum_accepted_stale_bytes": 256,
+    "maximum_bytes_before_overflow_abort": 288,
+    "maximum_read_bytes": 32,
+    "maximum_wait_iterations": 800,
+    "quiet_tail_seconds": 1,
+    "requires_fresh_session_and_identity": true,
+    "automatic_reset_or_power_toggle": false,
+    "cancellation_releases_owned_resources": true,
+    "failure_retains_quarantine": true,
+    "known_limits": [
+      "A device-side UART write/drain failure can disable the adapter until restart.",
+      "A partial first OPEN can leave a parser prefix before a lease exists; idle lease expiry cannot be assumed to clear it.",
+      "A full physical power cycle is the documented fallback when bounded recovery cannot establish a clean session."
+    ]
+  },
+  "capabilities": [
+    {"name": "local_wifi_scanner", "status": "accepted_for_tested_setup", "implemented_bands_ghz": [2.4, 5], "physically_checked_bands_ghz": [5], "simultaneous_dual_band_reception": false, "evidence": "quartermaster_acceptance", "limit": "Physical scanner examples used 5 GHz; other plans remain subject to supported country/channel rules and acceptance."},
+    {"name": "wifi_6ghz_on_c5", "status": "not_supported"},
+    {"name": "dedicated_espnow_hub", "status": "implemented_not_physically_accepted", "local_scanning_in_hub_role": false, "gps_tagged_remote_relay_accepted": false},
+    {"name": "factory_1_1_0_gpio_identity", "status": "accepted_for_tested_setup", "baudrate": 115200, "evidence": "quartermaster_factory_check"},
+    {"name": "factory_gpio_scanner_or_hub_in_quartermaster", "status": "not_implemented"},
+    {"name": "companion_0_2_0_as_flow_replacement", "status": "not_qualified"},
+    {"name": "detached_usb_flash_from_cardputerzero", "status": "implemented_with_separate_physical_verification"},
+    {"name": "seated_gpio_flashing", "status": "not_implemented"},
+    {"name": "explicit_gpio_recovery", "status": "offline_regressions_with_broader_field_acceptance_pending"}
+  ],
+  "hardware_acceptance": [
+    {"check": "development_profile_idle", "duration_seconds": 300, "valid_replies": 2346, "invalid_frames": 0, "timeouts": 0, "observed_c5_restarts": 0, "evidence": "quartermaster_acceptance"},
+    {"check": "development_profile_mixed_recording", "duration_seconds": 366, "coordinate_rows": 283, "malformed_rows": 0, "recorded_gps_loss": 0, "usb_replug_completed": true, "individual_scout_row_attribution": false, "evidence": "quartermaster_acceptance"},
+    {"check": "regular_1_5_7_persistent_setup", "normal_cold_boots_passed": 1, "close_reopen_reconnect_cycles_passed": 2, "evidence": "quartermaster_acceptance"},
+    {"check": "regular_1_5_7_internal_and_scout_recording", "duration_seconds": 30.4, "coordinate_rows": 108, "external_usb_wifi_present": false, "evidence": "quartermaster_acceptance"},
+    {"check": "regular_1_5_7_dual_usb_recording", "duration_seconds": 408, "coordinate_rows": 256, "wifi_rows": 156, "bluetooth_rows": 100, "distinct_wifi_devices": 91, "distinct_bluetooth_devices": 51, "scout_observations": 185, "scout_first_sightings": 8, "usable_fix_loss_transitions": 2, "unusable_fix_seconds_including_initial_wait": 7.13, "longest_unusable_fix_gap_seconds": 6.04, "skipped_without_fix": 17, "managed_scan_failures_per_usb_adapter": [1, 1], "internal_wifi_scan_failures": 0, "scout_processing_errors": 0, "operator_reported_scout_connection_retained": true, "gps_event_timeline_available": false, "cause_of_gaps_and_scan_failures_established": false, "evidence": "quartermaster_acceptance"},
+    {"check": "regular_1_5_8_candidate_short_recording", "coordinate_rows": 114, "malformed_rows": 0, "evidence": "quartermaster_acceptance"}
+  ],
+  "remaining_physical_acceptance": [
+    "Further normal cold starts and repeated long workloads",
+    "Recon and separate application-handoff acceptance for each caller",
+    "Wireless hub peer traffic, sustained throughput, loss accounting and trustworthy GPS placement",
+    "GPS source changes while connected",
+    "Loading every USB port and additional power/hub arrangements",
+    "Explicit recovery and cancellation under reviewed physical fault procedures",
+    "Current PINGEQUA companion firmware on this CardputerZero GPIO transport"
+  ],
+  "publication_boundaries": {
+    "contains_firmware_or_driver_code": false,
+    "changes_upstream_firmware_behavior": false,
+    "copies_quartermaster_gpl_implementation_into_mit_tree": false,
+    "source_component_licenses_and_attribution_retained": true,
+    "contains_raw_captures": false
+  }
+}

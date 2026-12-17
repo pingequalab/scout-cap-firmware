@@ -13,6 +13,10 @@ Official release repository for **PINGEQUA Scout Cap v1.0** (`ESP32-C5HF4`, `4 M
 - **Product Support**: [www.pingequa.com](https://www.pingequa.com)
 - **License**: MIT (see [`LICENSE`](LICENSE))
 
+## CardputerZero integration reference
+
+The [Quartermaster GPIO engineering note](docs/cardputerzero-quartermaster.md) documents a separate CardputerZero adaptation: independent C5 and GPS routes, the bounded FLOW transport, host ownership, detached USB flashing, recovery and the physical checks completed so far. Its [acceptance reference](docs/cardputerzero-quartermaster.json) records exact versions and remaining limits. The tested FLOW image is separate from PINGEQUA's official multiprotocol releases; this note does not claim those images are interchangeable or that wireless hub operation is fully accepted.
+
 ---
 
 ## Key Capabilities (`scout-cap-v0.2.0`)

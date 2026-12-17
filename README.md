@@ -1,155 +1,95 @@
-# Evil-M5Project Official ESP32-C5 Firmware — Tuned for PINGEQUA Scout Cap
+# PINGEQUA Scout Cap v1.0 — Official Multi-Protocol ESP32-C5 Firmware
 
-> **Upstream Origin (Official Firmware):** This is **not** a separate third-party firmware — it is the **official [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) ESP32-C5 companion firmware** (`slave/C5-Slave/slave_unified_C5.ino`, MIT License by `7h30th3r0n3`), lightly tuned for the **PINGEQUA Scout Cap** (`ESP32-C5HF4`, 4 MB Flash) expansion module for the **M5Stack Cardputer-ADV**.
+Official release repository for **PINGEQUA Scout Cap v1.0** (`ESP32-C5HF4`, `4 MB` Flash, `384 KB` SRAM, no PSRAM) — dual-band (**2.4 GHz + 5 GHz**) Wi-Fi 6 + LNA GNSS expansion module for **M5Stack Cardputer-ADV** (and compatible hosts).
 
-All wire protocols, serial commands, and 124-byte ESP-NOW payloads remain **100% compatible with official Evil-Cardputer** (`v1.5.9` and compatible masters). PINGEQUA's changes are strictly limited to targeted hardware-safety, default-config, scan-pacing, and Web Serial auto-detection refinements listed below.
+> **Single Core Architecture & Unified Versioning (`v0.2.0`)**:
+> Starting with **`scout-cap-v0.2.0`**, Scout Cap official releases are built directly from the open-source multi-protocol core **[`pingequalab/esp32-c5-companion`](https://github.com/pingequalab/esp32-c5-companion)** (`cardputer-adv-ext-cap-scoutcap` board overlay, MIT source + CC0 `SPEC.md`). Release version numbers stay **1:1 aligned** with `esp32-c5-companion` (`v0.2.0 → v0.3.0 → v0.4.0 → v1.0.0`).
+>
+> Legacy single-protocol Evil-only builds (`scout-cap-v1.0.0`, `scout-cap-v1.1.0`, preserved in `firmware/scout-cap-c5/` and archived GitHub releases) remain downloadable for reference without breaking old links.
 
-- **Official Upstream Project**: [7h30th3r0n3/Evil-M5Project](https://github.com/7h30th3r0n3/Evil-M5Project) (`slave/C5-Slave/slave_unified_C5.ino`, MIT License by `7h30th3r0n3`)
-- **Web Flasher**: [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)
-- **Releases & SHA-256 Checksums**: [GitHub Releases](https://github.com/pingequalab/scout-cap-firmware/releases)
-- **Hardware Support**: [www.pingequa.com](https://www.pingequa.com)
+- **Active Open-Source Firmware Core**: [pingequalab/esp32-c5-companion](https://github.com/pingequalab/esp32-c5-companion) (`MIT` code + `CC0 1.0` `docs/SPEC.md`)
+- **Web Flasher (One-Click Browser Update)**: [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)
+- **Official Releases & SHA-256 Checksums**: [GitHub Releases](https://github.com/pingequalab/scout-cap-firmware/releases)
+- **Product Support**: [www.pingequa.com](https://www.pingequa.com)
 - **License**: MIT (see [`LICENSE`](LICENSE))
 
 ---
 
-## Hardware Target (Scout Cap)
+## Key Capabilities (`scout-cap-v0.2.0`)
+
+One firmware image gives Scout Cap v1.0 **five zero-collision serial protocols** plus background ESP-NOW wardriving on a static `384 KB` no-PSRAM budget:
+
+1. **Evil-Cardputer V2.0.0 & Legacy Master (`PROTO_EVIL_UART` + `ESPNOW_EVIL_BG`)**: Plug-and-play dual-band 2.4/5 GHz wardriving over the Cardputer-ADV 14-pin header and `PING` / `IDENT` / `INFO` / `SCAN` / `BAND` / `CHAN` / `QUIET` serial control.
+2. **M5PORKCHOP / OnePork (`PROTO_JANOS_PORKCHOP` · Verified in `v0.2.0`)**: Native `JanusHog` protocol (`ping`, `pork_caps` with `gps=0` capability flag, non-blocking `scan_networks`, `show_scan_results` with `"Scan still in progress..."` guard, `stop`, `channel_view`) enabling concurrent 5 GHz Auto-Scan alongside Scout Cap's independent `Serial2` GNSS (`G15/G13`).
+3. **Non-C5 Firmware Coexistence (`QUIET_HIZ` Bus Protection)**: UART1 TX (`GPIO7 → ADV G6`) boots in high-impedance `INPUT`, enforces a 4-layer ASCII wake gate, and returns to Hi-Z on `QUIET` / `C5+QUIET` or `30 s` idle — bench-verified with non-C5 **Bruce v1.17** (`0` bus contention, `0` reboots).
+4. **USB-C Marauder-Lite Recon (`PROTO_MARAUDER_LITE`)**: Receive-only 802.11 Beacon/Probe sniffing over a zero-heap lock-free SPSC ring (`scanall`, `sniffbeacon`, `sniffprobe`, `stopscan`, `list -a`, `channel`, `wardrive`, `clearlist`).
+5. **Quartermaster v1 (`#HELLO`/`@H`/`@W`) & `C5+` CC0 (`C5+HELLO`/`C5+SCAN`)**: Clean-room protocol adapters ready for upcoming Stage 3 (**Bruce C5**, `v0.3.0`) and Stage 4 (**Quartermaster**, `v0.4.0`) host validation.
+6. **Reliability & Power Upgrades**: Non-blocking async dual-band scanner (millisecond command/interrupt response), passive-only DFS (`52–144`) / `12–14` / `169–177` regulatory mask, `150 ms` rail-stabilized RF startup + one-shot `phy` NVS self-heal, and `5 s` Radio-Off idle power saving without dropping native USB-CDC.
+
+---
+
+## Hardware Reference (Scout Cap v1.0)
 
 | Parameter | Specification |
 |---|---|
 | SoC | `ESP32-C5HF4` (dual-band 2.4 GHz / 5 GHz Wi-Fi 6, 48 MHz XTAL) |
-| Flash / PSRAM | **4 MB** SPI Flash (`DIO`, `80 MHz`), no PSRAM |
+| Flash / PSRAM | **4 MB** SPI Flash (`DIO`, `80 MHz`, `huge_app` 3 MB `app0`), no PSRAM |
 | USB Interface | Native USB-Serial/JTAG (`303A:1001`, `CDCOnBoot=cdc`) |
 | Boot Button | Top-side pinhole `BOOT` (`GPIO28`); no dedicated physical `RESET` button |
-| Host UART1 Link | `ADV G5 -> C5 GPIO6 (RX)`, `C5 GPIO7 (TX) -> ADV G6` (`115200 8N1`) |
+| Host UART1 Link | `ADV G5 -> C5 GPIO6 (RX)`, `C5 GPIO7 (TX, QUIET_HIZ) -> ADV G6` (`115200 8N1`) |
 | Host Reset Line | `ADV G4 -> Q_RST` (open-drain N-MOS, active-HIGH resets C5) |
+| GNSS Bus | Dedicated LNA GNSS on `EXT #12/#14` (`ADV G13/G15`, `115200 8N1` NMEA) |
 | Status LED | None (`GPIO27` strapping pin is never initialized or driven) |
 
-> **Hardware Safety Warning**
-> **Always detach the Scout Cap from the Cardputer-ADV before plugging in the Scout Cap USB-C cable.** Connecting USB-C to both boards simultaneously risks dual-supply backfeed.
+> **Dual-Power Protection Note**: Scout Cap v1.0 includes hardware reverse-current protection (`D_VBUS` Schottky diode on USB-C VBUS + `1 kΩ` series resistors on all four EXT UART lines), paired with Cardputer-ADV host-side reverse-current protection (`SS34`). Simultaneous 14-pin header and USB-C connection is hardware-protected and bench-verified for firmware updates, serial telemetry, and concurrent top-header GNSS + USB-C C5 operation. Switch the host OFF before seating or removing the 14-pin header.
 
 ---
 
-## Targeted Refinements Over Official `slave_unified_C5.ino`
-
-This repository builds directly on the official `Evil-M5Project` ESP32-C5 slave firmware (`slave/C5-Slave/slave_unified_C5.ino`), keeping 100% command and ESP-NOW payload compatibility while applying eight targeted hardware & usability refinements for Scout Cap (v1.0.0–v1.1.0):
-
-1. **Safe passive Wardriving defaults**: Boots with `wardEnabled=ON`, `scanRunning=ON`, `deauthEnabled=OFF`, `sniffEnabled=OFF`, `sniffSendEspNowEnabled=OFF`, `bandMode=ALL`, `espNowChannel=1`. Plug-and-play with Cardputer-ADV `21 Wardriving Master` while never transmitting unsolicited frames.
-2. **Mode-switch deadlock fix**: `DEAUTH ON` and `SNIFF ON` automatically clear `wardEnabled=false` so explicit mode transitions take effect immediately.
-3. **5 GHz EAPOL fragment TX channel fix**: Switches cleanly to 2.4 GHz channel 1 before draining queued ESP-NOW handshake fragments and restores the active scan channel only after the queue empties.
-4. **UART1 TX (`GPIO7`) Hi-Z silent by default**: Boots RX-only (`GPIO7` kept Hi-Z `INPUT`) so scan output never interferes with other Cardputer-ADV peripherals or firmware; TX attaches on demand when a valid host command arrives and detaches back to Hi-Z on `QUIET` or 30 s idle.
-5. **USB CDC On Boot + `GPIO27` strap safety**: Locks `CDCOnBoot=cdc` in the build FQBN (non-blocking when USB is unplugged) and stubs `Adafruit_NeoPixel` so `GPIO27` is never touched.
-6. **NVS schema guard & read-only telemetry**: Adds `scSchema=1` NVS validation (automatically resets legacy/upstream NVS state to safe defaults), reports `scoutCapFw: 1.1.0` in `INFO`, and provides a side-effect-free `PING` command (`PONG scoutCapFw=1.1.0`).
-7. **High-speed dual-band bitmap scan engine (`v1.1.0`)**: Uses native ESP-IDF `esp_wifi_scan_start` channel bitmaps (`WIFI_BAND_MODE_AUTO`, active dwell `30–85 ms` on non-DFS channels, strict passive `120 ms` dwell on DFS channels, capped at 4 DFS channels per batch), hot/cold interleaving (`SCANMODE FAST` default / `SCANMODE FULL`), single ch1 paced ESP-NOW burst TX (`txPaceMs=18 ms`), and a 512-slot static sliding-TTL deduplication cache (`15 s` TTL + `+8 dB / 3 s` proximity re-report) — cutting full dual-band cycle time from `~14.2 s` down to `~3.0 s` (`FAST`) / `~4.1 s` (`FULL`).
-8. **Brand & device identity metadata (`v1.1.0`)**: Adds read-only `IDENT` / `WHOAMI` (`PINGEQUA|brand=PINGEQUA|device=scout-cap|...`), brand/support/MAC/uptime/heap fields in `INFO`, USB-CDC-only boot banner (never touches UART1 `QUIET_HIZ`), and stamps `esp_app_desc_t` (`PINGEQUA-scout-cap` / `1.1.0`) for instant Web Serial auto-detection on [flash.pingequa.com](https://flash.pingequa.com).
-
----
-
-## Flashing Prebuilt Releases
+## Flashing Official Releases (`scout-cap-v0.2.0`)
 
 ### Option 1: Browser Web Flasher (Recommended)
 
-Use [flash.pingequa.com](https://flash.pingequa.com) in Chrome or Edge (Web Serial). The flasher verifies SHA-256 checksums before writing the 4-part 4 MB image.
+Open **[flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)** in Chrome or Edge (Web Serial). The flasher verifies SHA-256 checksums and writes all four segments (`0x2000`, `0x8000`, `0xe000`, `0x10000`), automatically migrating from legacy `v1.x` default partitions to `huge_app` (`3 MB` `app0`).
 
 ### Option 2: `esptool` CLI
 
-1. **Detach** the Scout Cap from the Cardputer-ADV.
-2. Hold the top-side pinhole **`BOOT`** button (`GPIO28`), plug in USB-C, then release **`BOOT`**.
-3. Verify checksums against `SHA256SUMS.txt` from the release page:
+1. Verify downloads with `shasum -a 256 -c SHA256SUMS.txt`.
+2. Flash the full 4 MB merged image (recommended for clean installs or recovery):
    ```bash
-   shasum -a 256 -c SHA256SUMS.txt
-   ```
-4. Flash the factory 4 MB merged image (full erase recommended when migrating from other firmware):
-   ```bash
-   esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --baud 460800 \
-     --before default-reset --after watchdog-reset \
-     erase-flash
-
-   esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX --baud 460800 \
+   # esptool >= 5.0 (for esptool.py v4.x, replace write-flash with write_flash)
+   esptool --chip esp32c5 --port <PORT> --baud 921600 \
      --before default-reset --after watchdog-reset \
      write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB \
-     0x0 scout-cap-v1.1.0.merged.bin
+     0x0 scout-cap-v0.2.0.merged.bin
    ```
 
-Or flash individual segments (preserving NVS):
+Individual segment map (identical offsets to legacy releases):
 
 | File | Flash Offset | Role |
 |---|---|---|
-| `scout-cap-v1.1.0.bootloader.bin` | `0x2000` | ESP32-C5 Bootloader (`DIO`, `80 MHz`, `4 MB`) |
-| `scout-cap-v1.1.0.partitions.bin` | `0x8000` | Default 4 MB partition table (`nvs @0x9000`, `otadata @0xe000`, `app0 @0x10000`) |
+| `scout-cap-v0.2.0.bootloader.bin` | `0x2000` | ESP32-C5 Bootloader (`DIO`, `80 MHz`, `4 MB`) |
+| `scout-cap-v0.2.0.partitions.bin` | `0x8000` | `huge_app` 4 MB partition table (`nvs @0x9000`, `otadata @0xe000`, `app0 @0x10000` 3 MB) |
 | `boot_app0.bin` | `0xe000` | OTA data initial image |
-| `scout-cap-v1.1.0.app.bin` | `0x10000` | Application binary (`PINGEQUA-scout-cap 1.1.0`) |
-| `scout-cap-v1.1.0.merged.bin` | `0x0` | Full 4 MB factory image (for clean/production flashing) |
+| `scout-cap-v0.2.0.app.bin` | `0x10000` | Application binary (`PINGEQUA-scout-cap 0.2.0`) |
+| `scout-cap-v0.2.0.merged.bin` | `0x0` | Full 4 MB factory/recovery image |
 
-> **Important Post-Flash Reboot Note (`ESP32-C5` Native USB)**
-> On `ESP32-C5` native USB-Serial/JTAG, a standard `hard-reset` after flashing can leave the chip in `boot:0x28` download mode. Use `--after watchdog-reset` with `esptool`, or **unplug and replug the USB-C cable** after flashing (especially after Web Serial flashing) to perform a clean cold boot.
+> **Post-Flash Reboot Note (`ESP32-C5` Native USB)**: After Web Serial flashing or if `hard-reset` lands in `boot:0x28` download mode, unplug and replug the USB-C cable (or use `--after watchdog-reset` in `esptool`) for a clean cold boot.
 
 ---
 
-## Verifying Over USB-CDC Serial
+## Verifying Over USB-CDC Serial (`115200 8N1`)
 
-Connect to the Scout Cap USB-CDC port at `115200 8N1` and send:
+Send any protocol command terminated with `\n`:
 
 ```text
-PING
-IDENT
-INFO
+PING        -> PONG scoutCapFw=0.2.0
+IDENT       -> PINGEQUA|brand=PINGEQUA|device=scout-cap|...|fw=0.2.0|...
+pork_caps   -> pork_caps|proto=1|file_get=0|gps=0|fw=c5-companion
+C5+HELLO    -> @OK	C5P	1.0	ESP32-C5	2G,5G
 ```
-
-Expected response:
-
-```text
-PONG scoutCapFw=1.1.0
-PINGEQUA|brand=PINGEQUA|device=scout-cap|product=Scout Cap|hw=ESP32-C5HF4-4MB|hwRev=V1.7|fw=1.1.0|mac=XX:XX:XX:XX:XX:XX|url=https://flash.pingequa.com/devices/scout-cap|support=https://www.pingequa.com
-=== Info ===
-brand: PINGEQUA
-product: Scout Cap
-deviceId: scout-cap
-hardware: ESP32-C5HF4-4MB (V1.7)
-...
-scoutCapFw: 1.1.0
-scSchema: 1
-uartTxMode: QUIET_HIZ
-persistence: NVS
-wardEnabled: ON
-scanRunning: ON
-deauthEnabled: OFF
-sniffEnabled: OFF
-sniffSendEspNowEnabled: OFF
-bandMode: ALL
-...
-```
-
-Common control commands (USB-CDC or UART1 `115200 8N1`):
-
-- `PING` — Read-only liveness check (`PONG scoutCapFw=1.1.0`)
-- `IDENT` / `WHOAMI` — Read-only brand, hardware, firmware, MAC, and support identity line
-- `INFO` / `CONFIG` — Print active firmware version, NVS state, scan telemetry, and channel list
-- `SCANMODE FAST` / `SCANMODE FULL` — Select hot/cold interleaved fast cycle or full 38-channel sweep
-- `DWELL <actMin> <actMax> <passive>` — Tune active/passive scan dwell milliseconds (regulatory clamped)
-- `TXPACE <ms>` — Tune ESP-NOW burst inter-packet pacing (default `18 ms`)
-- `SCAN` / `SCAN ALL` — Trigger a dual-band scan
-- `BAND ALL` / `BAND 2G` / `BAND 5G` — Select active Wi-Fi bands
-- `WARD ON` / `WARD OFF` — Toggle passive Wardriving ESP-NOW reporting
-- `QUIET` — Immediately return UART1 TX (`GPIO7`) to Hi-Z input
-- `FACTORY` / `RESET` — Restore safe passive defaults in NVS
-- `HELP` — List all supported commands
 
 ---
 
-## Building from Source
+## RF Compliance Boundary
 
-Requires [`arduino-cli`](https://arduino.github.io/arduino-cli/) with `esp32:esp32` core `3.3.12` (or compatible ESP32-C5 core) and Python 3.
-
-```bash
-./firmware/scout-cap-c5/build.sh
-```
-
-`build.sh` compiles with the locked 4 MB `CDCOnBoot=cdc` FQBN, stamps `esp_app_desc_t` (`PINGEQUA-scout-cap 1.1.0`), exports all 5 binaries + `manifest.sha256` + `build-info.json` to `release/firmware/scout-cap-v1.1.0/`, and runs `firmware/scout-cap-c5/verify_build.py` (73 static and binary gate checks).
-
----
-
-## Upstream Attribution & Responsible Use
-
-- **Official Firmware Author & Upstream Repository**: [`7h30th3r0n3/Evil-M5Project`](https://github.com/7h30th3r0n3/Evil-M5Project) by `7h30th3r0n3` (`slave/C5-Slave/slave_unified_C5.ino`, MIT License). Full credit for the core ESP32-C5 companion firmware architecture, protocol, and Evil-Cardputer integration belongs to `7h30th3r0n3`.
-- **Hardware Tuning & Maintenance**: `PINGEQUA_Lab` (targeted Scout Cap hardware-safety, passive default, scan scheduling, and Web Serial identity refinements).
-- This firmware is provided for **educational research, RF diagnostics, and authorized security testing** on networks you own or have explicit written permission to test. Users are solely responsible for complying with local radio-frequency and cybersecurity regulations (such as FCC Part 15, CE/RED, and equivalent local laws).
+This firmware refuses offensive/jamming commands (`deauth`, `attack`, `beaconspam`, `DEAUTH ON`), keeps promiscuous sniffing strictly receive-only (`0 TX`), and enforces passive scanning on DFS (`52–144`), `12–14`, and `169–177`. Firmware alone carries no standalone FCC ID, CE, or SRRC hardware certification; end-product RF compliance and regulatory certification remain the responsibility of the hardware integrator and end user.

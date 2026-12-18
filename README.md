@@ -8,9 +8,10 @@ Official release repository for **PINGEQUA Scout Cap v1.0** (`ESP32-C5HF4`, `4 M
 > Legacy single-protocol Evil-only builds (`scout-cap-v1.0.0`, `scout-cap-v1.1.0`, preserved in `firmware/scout-cap-c5/` and archived GitHub releases) remain downloadable for reference without breaking old links.
 
 - **Active Open-Source Firmware Core**: [pingequalab/esp32-c5-companion](https://github.com/pingequalab/esp32-c5-companion) (`MIT` code + `CC0 1.0` `docs/SPEC.md`)
+- **Hardware Architecture, 14-Pin Rules & Firmware Matrix (Scout Cap v1.0)**: [www.pingequa.com/blogs/guides-tutorials/scout-cap-cardputer-adv-hardware-architecture-specs](https://www.pingequa.com/blogs/guides-tutorials/scout-cap-cardputer-adv-hardware-architecture-specs)
 - **Web Flasher (One-Click Browser Update)**: [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap)
 - **Official Releases & SHA-256 Checksums**: [GitHub Releases](https://github.com/pingequalab/scout-cap-firmware/releases)
-- **Product Support**: [www.pingequa.com](https://www.pingequa.com)
+- **Online Wiki & Product Page**: [Wiki](https://www.pingequa.com/pages/wiki#scout-cap) · [Scout Cap v1.0](https://www.pingequa.com/products/cardputer-adv-scout-cap)
 - **License**: MIT (see [`LICENSE`](LICENSE))
 
 ---

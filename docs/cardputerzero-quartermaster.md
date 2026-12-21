@@ -4,6 +4,8 @@ I built a separate Scout Cap transport for Quartermaster so the C5 can communica
 
 This is an engineering reference for one reviewed CardputerZero profile. It is not a claim that an arbitrary Raspberry Pi, kernel, Scout revision or factory firmware will work with the same settings. The tested seated path uses Quartermaster's **GPIO FLOW** image. PINGEQUA's factory images remain separate firmware choices.
 
+**Historical acceptance record:** the versions, image digest and physical results below describe the original FLOW2 integration. The [1.5.12 follow-up](#14-quartermaster-1512-follow-up) links the newer channel coordinator and separate Companion contribution. Those changes do not replace the original acceptance evidence or turn this document into a Companion migration instruction.
+
 ## 1. Scope and source revisions
 
 I distinguish three firmware paths because they can share command names and hardware without sharing a transport.
@@ -393,6 +395,25 @@ PINGEQUA Lab designed the Scout Cap and maintains its board-specific firmware wo
 
 I wrote this as an original integration note. It adds no firmware binary, serial driver, payload, automatic setup or radio operation to this repository. The linked source, explicit acceptance levels and accompanying JSON are intended to keep future implementation work from treating a proposal, cached identity or passing offline test as a live hardware result.
 
+## 14. Quartermaster 1.5.12 follow-up
+
+The [Quartermaster 1.5.12 source][qm-1512] adds coordinated Wi-Fi channel assignments across its normal Auto and popular-channel choices. The [channel guide][qm-1512-channels] describes the full behavior. Eligible USB radios and verified native nodes receive shares within their supported and enabled bands. A dual-band receiver receives no 6 GHz assignment. Scout's selected Wi-Fi bands still constrain its work; Bluetooth and GPS keep their separate owners.
+
+Assignments depend on fresh evidence, not just a connected-device count. Internal Wi-Fi keeps its NetworkManager and internet role, and its matching completed scan is required before its coverage removes duplicate work elsewhere. Native nodes require matching plan and status evidence. Wireless leaves need compatible coordination firmware and fresh end-to-end receipts. Older or unverified nodes can still scan independently and may overlap. Adding or losing hardware triggers reassignment, with brief overlap allowed while replacement coverage is confirmed. If remaining hardware cannot cover a channel, the application reports that limitation. These checks do not mean every channel is heard simultaneously or every network is discovered.
+
+The [Pingequa Companion contribution][companion-contribution] is a separate draft firmware path. It adds native Quartermaster hub commands, a bounded query for the local radio's accepted country channel masks, and optional source-clock evidence for Wi-Fi observations. The query reports existing firmware policy; it does not expand the radio's capabilities or regulatory permissions. Source-clock evidence lets a compatible host evaluate delayed observations against historical GPS rather than attach the current position. Missing or excessively uncertain evidence remains unplaced. The older Companion 0.2.0 limitations described in sections 1 and 3 refer to their pinned historical source, not to this newer contribution.
+
+The [1.5.12 Companion guide][qm-1512-companion] keeps that integration experimental and disabled by default. The distributed application uses the Python SYNC-2W transport; it does not include the timing-qualified native runtime and constrained worker launcher used in separate hardware tests. That packaged Python transport has not passed equivalent sustained-traffic acceptance. Keep a working FLOW2 installation on FLOW2 for this release. Installing the application does not flash Scout, migrate its GPIO route or approve a new host profile.
+
+The switched top-header USB route is also unresolved. Dedicated external USB host ports remain separate from the C5 link. M5 maps the switched header D-minus path to EXT3; older Scout documentation routes that contact through the reset circuit, while newer documentation describes unpopulated or high-impedance behavior. Those references do not establish the topology of every existing Scout or stacking adapter. The host guard continues to block that route for the reviewed Scout setup. Firmware changes do not establish electrical isolation. Follow the [current wiring limits][companion-wiring] and the original powered-off seating procedure instead of bypassing the guard.
+
+This follow-up changes documentation only. It preserves the original machine-readable acceptance contract and image checksum. The firmware contribution, host software checks, ordinary USB-radio acceptance and original FLOW2 physical tests have different scopes. None establishes sustained wireless-hub throughput, arbitrary Scout revisions or safe simultaneous use of the switched header USB pair.
+
+[qm-1512]: https://github.com/valleytechsolutions/Quartermaster/tree/b3b2401e3bda57508e4022dd68521a99bdb54746
+[qm-1512-channels]: https://github.com/valleytechsolutions/Quartermaster/blob/b3b2401e3bda57508e4022dd68521a99bdb54746/docs/guide/channel-priority.md
+[qm-1512-companion]: https://github.com/valleytechsolutions/Quartermaster/blob/b3b2401e3bda57508e4022dd68521a99bdb54746/docs/Scout-Companion.md
+[companion-contribution]: https://github.com/pingequalab/esp32-c5-companion/pull/1
+[companion-wiring]: https://github.com/valleytechsolutions/esp32-c5-companion/blob/af0d04dd3cca32fa20ee80dd20b888b99c6f5349/docs/WIRING.md
 [upstream-source]: https://github.com/pingequalab/scout-cap-firmware/tree/a75decfa40c0460175905d20198c7ed635d31fea
 [upstream-home]: https://github.com/pingequalab/scout-cap-firmware
 [upstream-license]: https://github.com/pingequalab/scout-cap-firmware/blob/a75decfa40c0460175905d20198c7ed635d31fea/LICENSE

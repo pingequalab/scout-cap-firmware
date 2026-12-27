@@ -34,6 +34,28 @@ The [Quartermaster GPIO engineering note](docs/cardputerzero-quartermaster.md) d
 
 ---
 
+## Host Ecosystem Status (Official vs. PINGEQUA Preview) & Launch-Stage Roadmap
+
+**Scout Cap v1.0 is an actively expanding new-release platform.** The factory 5-in-1 companion firmware (`v0.4.1`) and dual-host hardware (`Cardputer-ADV` & `CardputerZero`) are production-verified, while deep host-side adaptations across open-source ecosystems continue to land upstream. Existing Scout Cap v1.0 units upgrade in the browser at [flash.pingequa.com/devices/scout-cap](https://flash.pingequa.com/devices/scout-cap) with zero hardware changes.
+
+| Host & Firmware Ecosystem | Status | Recommended Host Build | Practical Setup Reality |
+|---|---|---|---|
+| **CardputerZero · Quartermaster** | **Official Ready** | **Official Upstream** | Upstream [PR #47](https://github.com/valleytechsolutions/Quartermaster/pull/47) is merged. Works out of the box with `scout-cap-v0.4.1` for wire-free `SYNC-2W v4` cold-boot auto-join, `921600` USB-C, 17-node Direct Hub, and on-demand BLE 5. |
+| **Cardputer-ADV · M5PORKCHOP / OnePork** | **Official Ready** | **Official Upstream** | Upstream [PR #65](https://github.com/0ct0sec/M5PORKCHOP/pull/65) is merged. `JanusHog` 5 GHz runs concurrently with onboard `AT6668` GNSS via `pork_caps (gps=0)`. |
+| **Cardputer-ADV · Evil-M5Project** | **PINGEQUA Preview Ready** | **PINGEQUA Preview** (Recommended) or Official `v2.0.0` | **PINGEQUA Preview** ([`evil-v2-preview-20261225`](https://github.com/pingequalab/Evil-M5Project/releases/tag/evil-v2-preview-20261225), MIT, live on [flash.pingequa.com/devices/cardputer-bruce](https://flash.pingequa.com/devices/cardputer-bruce), bundling open [PR #176](https://github.com/7h30th3r0n3/Evil-M5Project/pull/176)) enables zero-config `RX6/TX5` auto-discovery, AT6668 GNSS NMEA rejection, wake-from-`STOP`, and clean `QUIET` teardown (with one-click switch back to Official). On unmodified **Official `v2.0.0` (`c0d36a6`)**, `Wardriving Master` (ESP-NOW) works out of the box, while wired `ESP32C5 Serial` requires manual `c5_rx=6` / `c5_tx=5` (`c5_rst=-1`) in `/evil/config/config.txt`. Note: on companion `v0.4.1`, use `Wardriving Master` (ESP-NOW) for 5 GHz logging. |
+| **CardputerZero · RaspyJack (`RJAK`)** | **Upstream PR Open** | **Community Preview Channel** (when published) | Five MIT PRs ([#157](https://github.com/7h30th3r0n3/Raspyjack/pull/157)–[#161](https://github.com/7h30th3r0n3/Raspyjack/pull/161)) are open upstream for cable-free `SYNC-2W v4` bridging and `C5+` dual-band recon. Preview `arm64.deb` builds and the one-command `--revert-official` channel switcher publish via [pingequalab/Raspyjack/releases](https://github.com/pingequalab/Raspyjack/releases). |
+| **Cardputer-ADV · Bruce Firmware** | **Upstream PR Open** | **Official `v1.17` (Safe Coexist)** | Official `v1.17` coexists cleanly with zero UART contention via `QUIET_HIZ`. Native `C5+` 5 GHz companion support ([PR #3229](https://github.com/BruceDevices/firmware/pull/3229)) is under upstream review. |
+| **Standalone USB-C · Marauder-Lite** | **Official Ready** | **Pre-Flashed (`v0.4.1`)** | Built-in strictly receive-only (`0 TX`) dual-band recon and serial diagnostics over `303A:1001`. |
+
+### Concise Adaptation Plan (Upstream-First)
+
+- **Merge Open Host PRs**: Drive `Evil-M5Project#176`, `Raspyjack#157–#161`, and `Bruce#3229` into upstream mainlines; each PINGEQUA Preview channel retires automatically back to the official binary once upstream merges and releases.
+- **Companion Wired `WARD|` Mirror**: Add optional wired UART `WARD|...|bssid=...` mirroring to a future `esp32-c5-companion` release so Evil single-radio `Wardriving` and `WiFi Scan` (`c5_uart_ward`) can ingest 5 GHz APs over UART in addition to ESP-NOW `Wardriving Master`.
+- **CardputerZero `SYNC-2W v4` & Channel Hygiene**: Continue hardening host bus guards and RaspyJack preview channel switching (`apt-mark hold` + `--revert-official`) alongside Hydra RF.
+- **Ongoing Multi-Ecosystem Polish**: Expand zero-config workflows and host diagnostics across M5PORKCHOP and community projects with zero hardware swap required on existing Scout Cap v1.0 units.
+
+---
+
 ## Key Capabilities (`scout-cap-v0.4.1`)
 
 One firmware image built from `esp32-c5-companion v0.4.1` gives Scout Cap v1.0 **five zero-collision serial protocols**, **native ESP-NOW hub relay**, **on-demand passive BLE 5**, and **wire-free CardputerZero hardware half-duplex transport** on a static `384 KB` no-PSRAM budget:
@@ -47,7 +69,7 @@ One firmware image built from `esp32-c5-companion v0.4.1` gives Scout Cap v1.0 *
    - Supports `C5+ v1.0` text (`C5+HELLO` / `C5+SCAN` / `C5+STOP` / `C5+QUIET`) and `C5+ v2.0` binary COBS transport, baud negotiation, K=3 dual-band scan (`106 ms` passive DFS), and 5 GHz spectrum histogram telemetry (`MSG_SPEC_HIST`).
    - UART1 TX (`GPIO7 -> ADV G6`) boots in high-impedance `QUIET_HIZ` `INPUT` behind a 4-layer ASCII wake gate and returns to Hi-Z on `QUIET` / `C5+QUIET` or `30 s` idle — bench-verified with non-C5 **Bruce v1.17** (`0` bus contention, `0` reboots).
 3. **Evil-Cardputer V2.0.0 & Legacy Master (`PROTO_EVIL_UART` + `ESPNOW_EVIL_BG`)**:
-   - Plug-and-play dual-band 2.4/5 GHz wardriving over the Cardputer-ADV 14-pin header (`PING` / `IDENT` / `INFO` / `SCAN` / `BAND` / `CHAN` / `QUIET`) or standalone USB-C ESP-NOW 5 GHz slave paired with Hydra RF / RF Pack / Stick RF hosts.
+   - Works out of the box with `Wardriving Master` via ESP-NOW on both Official `v2.0.0` and `2.0.0-dev · PINGEQUA Preview` (`evil-v2-preview-20261225`, which adds zero-config `RX6/TX5` UART auto-discovery and GNSS NMEA filtering from open `PR #176`), or standalone over USB-C as a wireless 5 GHz node alongside Hydra RF / RF Pack / Stick RF hosts. Supports `PING` / `IDENT` / `INFO` / `SCAN` / `BAND` / `CHAN` / `QUIET`.
 4. **M5PORKCHOP / OnePork (`PROTO_JANOS_PORKCHOP`)**:
    - Native `JanusHog` protocol (`ping`, `pork_caps` with `gps=0` capability flag, non-blocking `scan_networks`, `show_scan_results`, `stop`, `channel_view`) enabling concurrent 5 GHz Auto-Scan alongside Scout Cap's dedicated `Serial2` AT6668 GNSS (`G13/G15`).
 5. **USB-C Marauder-Lite Recon (`PROTO_MARAUDER_LITE`)**:

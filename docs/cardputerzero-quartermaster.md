@@ -6,6 +6,12 @@ This is an engineering reference for one reviewed CardputerZero profile. It is n
 
 **Historical acceptance record:** the versions, image digest and physical results below describe the original FLOW2 integration. The [1.5.12 follow-up](#14-quartermaster-1512-follow-up) links the newer channel coordinator and separate Companion contribution. Those changes do not replace the original acceptance evidence or turn this document into a Companion migration instruction.
 
+**Current installation:** for Quartermaster 1.5.15, choose **Scout Cap Companion**, use the
+[official Scout Cap v0.4.1 image][scout-041] and follow the
+[Companion installation guide][qm-1515-companion]. Host GPIO setup remains separate, and existing
+FLOW2 installations are not migrated automatically. The [1.5.15 follow-up](#15-quartermaster-1515-follow-up-2026-12-28)
+distinguishes current instructions from this historical record.
+
 ## 1. Scope and source revisions
 
 I distinguish three firmware paths because they can share command names and hardware without sharing a transport.
@@ -14,7 +20,7 @@ I distinguish three firmware paths because they can share command names and hard
 | --- | --- | --- |
 | Legacy factory check | PINGEQUA `1.1.0`, prepared GPIO UART at 115200 baud | A short identity check completed with GPS and display working. Quartermaster does not import factory scan records or operate a factory ESP-NOW hub through this path. |
 | Quartermaster seated node | `1.3.2-scout-gpio-exp.3`, capability `gpio-flow2`, prepared GPIO UART at 38400 baud | This is the FLOW path described below. Local scanner recordings, a normal cold boot and application reconnects are documented for one reviewed setup. |
-| Current PINGEQUA multiprotocol core | `esp32-c5-companion` `v0.2.0`, Scout board overlay | Its Quartermaster v1 adapter is source available. Its README places Quartermaster host validation in a future stage. I have not qualified that image as a replacement for the FLOW image. |
+| PINGEQUA multiprotocol core at the original review | `esp32-c5-companion` `v0.2.0`, Scout board overlay | Its Quartermaster v1 adapter is source available. Its README places Quartermaster host validation in a future stage. I have not qualified that image as a replacement for the FLOW image. |
 
 The [Quartermaster acceptance record][qm-acceptance] covers the development host application `1.5.7~rc1`, the regular `1.5.7` package with persistent setup, and a narrower `1.5.8` release-candidate check. I use the [later implementation snapshot][qm-source] for the host recovery behavior described in section 8. The C5 image and its checksum remain independently identified below. An application update and a C5 firmware update are different operations.
 
@@ -397,6 +403,8 @@ I wrote this as an original integration note. It adds no firmware binary, serial
 
 ## 14. Quartermaster 1.5.12 follow-up
 
+This section preserves the 1.5.12 review and submission state. The later released Companion path is described in [section 15](#15-quartermaster-1515-follow-up-2026-12-28).
+
 The [Quartermaster 1.5.12 source][qm-1512] adds coordinated Wi-Fi channel assignments across its normal Auto and popular-channel choices. The [channel guide][qm-1512-channels] describes the full behavior. Eligible USB radios and verified native nodes receive shares within their supported and enabled bands. A dual-band receiver receives no 6 GHz assignment. Scout's selected Wi-Fi bands still constrain its work; Bluetooth and GPS keep their separate owners.
 
 Assignments depend on fresh evidence, not just a connected-device count. Internal Wi-Fi keeps its NetworkManager and internet role, and its matching completed scan is required before its coverage removes duplicate work elsewhere. Native nodes require matching plan and status evidence. Wireless leaves need compatible coordination firmware and fresh end-to-end receipts. Older or unverified nodes can still scan independently and may overlap. Adding or losing hardware triggers reassignment, with brief overlap allowed while replacement coverage is confirmed. If remaining hardware cannot cover a channel, the application reports that limitation. These checks do not mean every channel is heard simultaneously or every network is discovered.
@@ -409,6 +417,25 @@ The switched top-header USB route is also unresolved. Dedicated external USB hos
 
 This follow-up changes documentation only. It preserves the original machine-readable acceptance contract and image checksum. The firmware contribution, host software checks, ordinary USB-radio acceptance and original FLOW2 physical tests have different scopes. None establishes sustained wireless-hub throughput, arbitrary Scout revisions or safe simultaneous use of the switched header USB pair.
 
+## 15. Quartermaster 1.5.15 follow-up (2026-12-28)
+
+The Companion hub contribution has been merged. Official [Scout Cap v0.4.1][scout-041], built from
+`esp32-c5-companion` commit `b529da7fcae00802cc6e989720292a28fb4833b4`, already includes the native
+hub commands; a separate extension build is not required.
+
+Quartermaster 1.5.15 labels the matching installation **Scout Cap Companion**. Its
+[installation guide][qm-1515-companion] requires detached native-USB flashing, explicit first-install
+erase confirmation, a verified backup when existing settings must remain recoverable, and separate
+host GPIO preparation. Scout's USB remains empty while seated. The legacy USB and FLOW2 choices
+retain their own profiles; installing the app does not convert an existing setup.
+
+This follow-up updates installation pointers only. It preserves the original source pins, firmware
+digest, acceptance JSON and physical results within their historical scope. Use the current guide's
+acceptance limits: a successful local C5 connection or role change does not establish second-node
+wireless relay or sustained cluster throughput.
+
+[scout-041]: https://github.com/pingequalab/scout-cap-firmware/releases/tag/scout-cap-v0.4.1
+[qm-1515-companion]: https://github.com/valleytechsolutions/Quartermaster/blob/v1.5.15/docs/Scout-Companion.md#choose-the-matching-firmware
 [qm-1512]: https://github.com/valleytechsolutions/Quartermaster/tree/b3b2401e3bda57508e4022dd68521a99bdb54746
 [qm-1512-channels]: https://github.com/valleytechsolutions/Quartermaster/blob/b3b2401e3bda57508e4022dd68521a99bdb54746/docs/guide/channel-priority.md
 [qm-1512-companion]: https://github.com/valleytechsolutions/Quartermaster/blob/b3b2401e3bda57508e4022dd68521a99bdb54746/docs/Scout-Companion.md
